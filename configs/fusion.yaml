@@ -1,0 +1,52 @@
+seed: 42
+
+paths:
+  scenarios_config: "configs/scenarios.yaml"
+  sensors_config: "configs/sensors.yaml"
+  raw_dir: "data/raw"
+  raw_metadata: "data/raw/metadata.csv"
+  processed_dir: "data/processed"
+  processed_metadata: "data/processed/metadata.csv"
+  fused_dir: "data/fused"
+  fusion_summary: "data/fused/fusion_summary.csv"
+
+state_space:
+  states:
+    - "z_s"
+    - "z_s_dot"
+    - "z_u"
+    - "z_u_dot"
+    - "z_r"
+  measurements:
+    - "body_acc"
+    - "wheel_acc"
+    - "suspension_travel"
+  observability_tol: 1.0e-8
+
+kalman:
+  use_rts_smoother: true
+  road_decay_rate: 1.0
+  initial_covariance_diag:
+    - 1.0e-3
+    - 1.0e-2
+    - 1.0e-3
+    - 1.0e-1
+    - 1.0e-3
+  process_noise_diag:
+    z_s: 1.0e-8
+    z_s_dot: 1.0e-4
+    z_u: 1.0e-8
+    z_u_dot: 1.0e-3
+    z_r_base: 5.0e-5
+  reference_speed_ms: 16.67
+  measurement_noise_scale:
+    body_acc: 5.0
+    wheel_acc: 10.0
+    suspension_travel: 20.0
+  min_measurement_noise:
+    body_acc: 5.0e-2
+    wheel_acc: 2.0
+    suspension_travel: 2.5e-5
+
+consistency:
+  chi2_alpha: 0.05

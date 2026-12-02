@@ -36,7 +36,7 @@ vehicle:
     firm: 2800.0
 
 scenarios:
-  num_scenarios: 200
+  num_scenarios: 256
   speed_kmh:
     min: 20.0
     max: 100.0
