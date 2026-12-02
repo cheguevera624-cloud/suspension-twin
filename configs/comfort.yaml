@@ -1,0 +1,35 @@
+paths:
+  raw_dir: "data/raw"
+  raw_metadata: "data/raw/metadata.csv"
+  measured_dir: "data/measured"
+  fused_dir: "data/fused"
+  comfort_dir: "data/comfort"
+  comfort_table: "data/comfort/comfort_metrics.parquet"
+
+wk_filter:
+  f1_hz: 0.4
+  q1: 0.7071067811865475
+  f2_hz: 100.0
+  q2: 0.7071067811865475
+  f3_hz: 12.5
+  f4_hz: 12.5
+  q4: 0.63
+  f5_hz: 2.37
+  q5: 0.91
+  f6_hz: 3.35
+  q6: 0.91
+
+metrics:
+  mtvv_window_s: 1.0
+  min_valid_samples: 10
+
+comfort_thresholds_m_s2:
+  not_uncomfortable_max: 0.315
+  a_little_uncomfortable_max: 0.63
+  fairly_uncomfortable_max: 1.0
+  uncomfortable_max: 1.6
+  very_uncomfortable_max: 2.5
+
+iso2631_wk_reference_table:
+  frequencies_hz: [0.5, 0.63, 0.8, 1.0, 1.25, 1.6, 2.0, 2.5, 3.15, 4.0, 5.0, 6.3, 8.0, 10.0, 12.5, 16.0, 20.0, 25.0, 31.5, 40.0, 50.0, 63.0, 80.0]
+  gains: [0.418, 0.459, 0.477, 0.482, 0.484, 0.494, 0.531, 0.631, 0.804, 0.967, 1.039, 1.054, 1.036, 0.988, 0.902, 0.768, 0.636, 0.513, 0.405, 0.314, 0.246, 0.186, 0.132]

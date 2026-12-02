@@ -57,15 +57,17 @@ def fuse_scenario(
     t_proc = proc_df["time_s"].to_numpy()
     dt = float(t_proc[1] - t_proc[0])
 
-    ss_obs = build_discrete_state_space(
+    ss_obs_before = build_discrete_state_space(
         vehicle_cfg=scenarios_cfg["vehicle"],
         dt=dt,
         sprung_mass_kg=sprung_mass_kg,
         damping_setting=damping_setting,
         road_decay_rate=0.0,
     )
-    obs_info = check_observability(
-        ss_obs.F, ss_obs.H, tol=float(fusion_cfg["state_space"]["observability_tol"])
+    obs_before = check_observability(
+        ss_obs_before.F,
+        ss_obs_before.H,
+        tol=float(fusion_cfg["state_space"]["observability_tol"]),
     )
     ss = build_discrete_state_space(
         vehicle_cfg=scenarios_cfg["vehicle"],
@@ -73,6 +75,9 @@ def fuse_scenario(
         sprung_mass_kg=sprung_mass_kg,
         damping_setting=damping_setting,
         road_decay_rate=float(fusion_cfg["kalman"].get("road_decay_rate", 0.0)),
+    )
+    obs_after = check_observability(
+        ss.F, ss.H, tol=float(fusion_cfg["state_space"]["observability_tol"])
     )
 
     meas_names: list[str] = list(fusion_cfg["state_space"]["measurements"])
@@ -92,7 +97,16 @@ def fuse_scenario(
     else:
         speed_ms = float(speed_kmh) / 3.6
 
-    P0, Q, R = build_noise_matrices(fusion_cfg, sensors_cfg, speed_ms=speed_ms)
+    signal_stds = {
+        m: float(np.nanstd(measurements[valid_masks[:, i], i]))
+        if valid_masks[:, i].any()
+        else 0.0
+        for i, m in enumerate(meas_names)
+    }
+    P0, Q, R = build_noise_matrices(
+        fusion_cfg, sensors_cfg, speed_ms=speed_ms, signal_stds=signal_stds
+    )
+    gate_d2 = fusion_cfg["kalman"].get("joint_nis_gate_d2")
     kf_out = run_kalman_filter(
         ss=ss,
         measurements=measurements,
@@ -102,6 +116,7 @@ def fuse_scenario(
         R=R,
         chi2_alpha=float(fusion_cfg["consistency"]["chi2_alpha"]),
         use_rts=bool(fusion_cfg["kalman"]["use_rts_smoother"]),
+        joint_nis_gate_d2=float(gate_d2) if gate_d2 is not None else None,
     )
 
     x_est = kf_out["x_smooth"]
@@ -148,8 +163,9 @@ def fuse_scenario(
         if nis_valid.any()
         else np.nan,
         "mean_nees": float(np.nanmean(nees)),
-        "obs_rank": int(obs_info["rank"]),
-        "road_observable": bool(obs_info["road_observable"]),
+        "obs_rank_before": int(obs_before["rank"]),
+        "obs_rank_after": int(obs_after["rank"]),
+        "road_observable": bool(obs_after["road_observable"]),
     }
     return fused_df, summary
 

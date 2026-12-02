@@ -255,16 +255,29 @@ def clean_synchronized_dataframe(
             seed=seed,
         )
 
+        # Interpolate across saturation/flatline segments before filtering to prevent ringing
+        filter_input = despiked.copy()
+        fault_interp_mask = (sat_flag | flat_flag) & mask
+        if fault_interp_mask.any():
+            good_idx = np.flatnonzero(mask & ~fault_interp_mask)
+            if len(good_idx) >= 2:
+                filter_input[fault_interp_mask] = np.interp(
+                    np.flatnonzero(fault_interp_mask), good_idx, filter_input[good_idx]
+                )
+
+        # Mask out detected saturation/flatline faults so downstream fusion skips them
+        final_mask = mask & ~(sat_flag | flat_flag)
+
         filtered = apply_butterworth_filters(
-            despiked,
-            mask=mask,
+            filter_input,
+            mask=final_mask,
             sample_rate_hz=common_fs,
             filter_cfg=filter_cfg,
             remove_bias=remove_bias,
         )
 
         out_df[col] = filtered
-        out_df[f"mask_{col}"] = mask
+        out_df[f"mask_{col}"] = final_mask
         out_df[f"anomaly_flag_{col}"] = spike_flag | flat_flag | sat_flag | iforest_flag
 
     return out_df

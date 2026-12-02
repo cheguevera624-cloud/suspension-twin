@@ -12,31 +12,45 @@ def build_noise_matrices(
     fusion_cfg: dict[str, Any],
     sensors_cfg: dict[str, Any],
     speed_ms: float | None = None,
+    signal_stds: dict[str, float] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Construct initial covariance P0, process noise Q, and measurement noise R."""
     k_cfg = fusion_cfg["kalman"]
-    p0 = np.diag([float(v) for v in k_cfg["initial_covariance_diag"]])
+    p0_diag = [float(v) for v in k_cfg["initial_covariance_diag"]]
 
     q_cfg = k_cfg["process_noise_diag"]
     ref_speed = float(k_cfg["reference_speed_ms"])
     speed_factor = 1.0 if speed_ms is None else max(float(speed_ms), 1.0) / ref_speed
+    q_r = float(q_cfg["z_r_base"]) * speed_factor
+    if signal_stds is not None and "suspension_travel" in signal_stds:
+        s_susp = float(signal_stds["suspension_travel"])
+        q_r = max(
+            float(k_cfg.get("road_q_min", 1e-7)),
+            float(k_cfg.get("road_q_from_susp_var_scale", 0.05)) * (s_susp**2),
+        )
+        p0_diag[4] = max(1e-5, float(k_cfg.get("road_p0_from_susp_var_scale", 2.0)) * (s_susp**2))
+
+    p0 = np.diag(p0_diag)
     q_diag = [
         float(q_cfg["z_s"]),
         float(q_cfg["z_s_dot"]),
         float(q_cfg["z_u"]),
         float(q_cfg["z_u_dot"]),
-        float(q_cfg["z_r_base"]) * speed_factor,
+        q_r,
     ]
     q_mat = np.diag(q_diag)
 
     meas_names: list[str] = list(fusion_cfg["state_space"]["measurements"])
     scale_map: dict[str, float] = k_cfg["measurement_noise_scale"]
+    rel_err_map: dict[str, float] = k_cfg.get("measurement_rel_err_std", {})
     min_map: dict[str, float] = k_cfg["min_measurement_noise"]
 
     r_diag = []
     for name in meas_names:
         noise_std = float(sensors_cfg[name]["noise_std"])
         var = (noise_std**2) * float(scale_map[name])
+        if signal_stds is not None and name in signal_stds and name in rel_err_map:
+            var += (float(rel_err_map[name]) * float(signal_stds[name])) ** 2
         r_diag.append(max(var, float(min_map[name])))
     r_mat = np.diag(r_diag)
 
@@ -55,9 +69,11 @@ def _rts_smooth(
     x_smooth = x_filt.copy()
     P_smooth = P_filt.copy()
 
+    n_states = F.shape[0]
+    reg = 1e-9 * np.eye(n_states)
     for k in range(n_steps - 2, -1, -1):
         p_next_pred = P_pred[k + 1]
-        gain = P_filt[k] @ F.T @ np.linalg.pinv(p_next_pred)
+        gain = np.linalg.solve(p_next_pred + reg, F @ P_filt[k]).T
         x_smooth[k] = x_filt[k] + gain @ (x_smooth[k + 1] - x_pred[k + 1])
         p_s = P_filt[k] + gain @ (P_smooth[k + 1] - p_next_pred) @ gain.T
         P_smooth[k] = 0.5 * (p_s + p_s.T)
@@ -74,6 +90,7 @@ def run_kalman_filter(
     R: np.ndarray,
     chi2_alpha: float = 0.05,
     use_rts: bool = True,
+    joint_nis_gate_d2: float | None = None,
 ) -> dict[str, np.ndarray]:
     """Run linear Kalman filter (and optional RTS smoother) with selective updates.
 
@@ -134,15 +151,20 @@ def run_kalman_filter(
             nu = z_k - H_k @ x_pred
             S = H_k @ P_pred @ H_k.T + R_k
             S_inv = np.linalg.solve(S, np.eye(len(active)))
+            d2 = float(nu @ S_inv @ nu)
 
-            nis[k] = float(nu @ S_inv @ nu)
-            nis_dof[k] = len(active)
+            if joint_nis_gate_d2 is not None and d2 > float(joint_nis_gate_d2):
+                x_curr = x_pred
+                P_curr = P_pred
+            else:
+                nis[k] = d2
+                nis_dof[k] = len(active)
 
-            K = P_pred @ H_k.T @ S_inv
-            x_curr = x_pred + K @ nu
-            I_KH = eye_n - K @ H_k
-            P_curr = I_KH @ P_pred @ I_KH.T + K @ R_k @ K.T
-            P_curr = 0.5 * (P_curr + P_curr.T)
+                K = P_pred @ H_k.T @ S_inv
+                x_curr = x_pred + K @ nu
+                I_KH = eye_n - K @ H_k
+                P_curr = I_KH @ P_pred @ I_KH.T + K @ R_k @ K.T
+                P_curr = 0.5 * (P_curr + P_curr.T)
         else:
             x_curr = x_pred
             P_curr = P_pred
