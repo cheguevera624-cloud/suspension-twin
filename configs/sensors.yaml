@@ -1,0 +1,196 @@
+seed: 42
+
+paths:
+  raw_dir: "data/raw"
+  raw_metadata: "data/raw/metadata.csv"
+  measured_dir: "data/measured"
+  faults_metadata: "data/measured/faults_metadata.csv"
+  processed_dir: "data/processed"
+  processed_metadata: "data/processed/metadata.csv"
+
+sensors:
+  body_acc:
+    source_column: "body_acc_m_s2"
+    sample_rate_hz: 200
+    noise_std: 0.08
+    bias: 0.15
+    drift_rate_per_s: 0.005
+    delay_ms: 15.0
+    saturation_min: -25.0
+    saturation_max: 25.0
+    remove_bias: true
+    dropout:
+      short_prob: 0.005
+      short_min_samples: 2
+      short_max_samples: 10
+      long_prob: 0.0008
+      long_min_samples: 40
+      long_max_samples: 100
+    anomalies:
+      spike_prob: 0.004
+      spike_sigma: 8.0
+      flatline_prob: 0.0005
+      flatline_min_samples: 15
+      flatline_max_samples: 40
+      saturation_prob: 0.0004
+      saturation_min_samples: 5
+      saturation_max_samples: 15
+
+  wheel_acc:
+    source_column: "wheel_acc_m_s2"
+    sample_rate_hz: 500
+    noise_std: 0.40
+    bias: 0.25
+    drift_rate_per_s: 0.01
+    delay_ms: 10.0
+    saturation_min: -150.0
+    saturation_max: 150.0
+    remove_bias: true
+    dropout:
+      short_prob: 0.005
+      short_min_samples: 3
+      short_max_samples: 20
+      long_prob: 0.0006
+      long_min_samples: 100
+      long_max_samples: 250
+    anomalies:
+      spike_prob: 0.004
+      spike_sigma: 8.0
+      flatline_prob: 0.0004
+      flatline_min_samples: 30
+      flatline_max_samples: 80
+      saturation_prob: 0.0003
+      saturation_min_samples: 10
+      saturation_max_samples: 30
+
+  suspension_travel:
+    source_column: "suspension_travel_m"
+    sample_rate_hz: 100
+    noise_std: 0.0008
+    bias: 0.002
+    drift_rate_per_s: 0.0001
+    delay_ms: 20.0
+    saturation_min: -0.12
+    saturation_max: 0.12
+    remove_bias: true
+    dropout:
+      short_prob: 0.005
+      short_min_samples: 1
+      short_max_samples: 5
+      long_prob: 0.0008
+      long_min_samples: 20
+      long_max_samples: 50
+    anomalies:
+      spike_prob: 0.004
+      spike_sigma: 8.0
+      flatline_prob: 0.0005
+      flatline_min_samples: 10
+      flatline_max_samples: 25
+      saturation_prob: 0.0004
+      saturation_min_samples: 4
+      saturation_max_samples: 12
+
+  wheel_speed:
+    source_column: "speed_ms"
+    sample_rate_hz: 50
+    noise_std: 0.15
+    bias: 0.20
+    drift_rate_per_s: 0.005
+    delay_ms: 25.0
+    saturation_min: 0.0
+    saturation_max: 50.0
+    remove_bias: false
+    dropout:
+      short_prob: 0.005
+      short_min_samples: 1
+      short_max_samples: 3
+      long_prob: 0.0008
+      long_min_samples: 10
+      long_max_samples: 25
+    anomalies:
+      spike_prob: 0.004
+      spike_sigma: 8.0
+      flatline_prob: 0.0005
+      flatline_min_samples: 8
+      flatline_max_samples: 20
+      saturation_prob: 0.0003
+      saturation_min_samples: 3
+      saturation_max_samples: 10
+
+  vehicle_speed:
+    source_column: "speed_ms"
+    sample_rate_hz: 20
+    noise_std: 0.10
+    bias: 0.10
+    drift_rate_per_s: 0.002
+    delay_ms: 35.0
+    saturation_min: 0.0
+    saturation_max: 50.0
+    remove_bias: false
+    dropout:
+      short_prob: 0.005
+      short_min_samples: 1
+      short_max_samples: 2
+      long_prob: 0.0008
+      long_min_samples: 5
+      long_max_samples: 12
+    anomalies:
+      spike_prob: 0.004
+      spike_sigma: 8.0
+      flatline_prob: 0.0005
+      flatline_min_samples: 5
+      flatline_max_samples: 15
+      saturation_prob: 0.0003
+      saturation_min_samples: 3
+      saturation_max_samples: 8
+
+  imu:
+    sample_rate_hz: 100
+    noise_std: 0.08
+    gyro_noise_std: 0.005
+    gyro_gain_from_travel: 0.5
+    bias: 0.12
+    gyro_bias: 0.01
+    drift_rate_per_s: 0.004
+    delay_ms: 12.0
+    saturation_min: -25.0
+    saturation_max: 25.0
+    gyro_saturation_min: -5.0
+    gyro_saturation_max: 5.0
+    remove_bias: true
+    dropout:
+      short_prob: 0.005
+      short_min_samples: 1
+      short_max_samples: 5
+      long_prob: 0.0008
+      long_min_samples: 20
+      long_max_samples: 50
+    anomalies:
+      spike_prob: 0.004
+      spike_sigma: 8.0
+      flatline_prob: 0.0005
+      flatline_min_samples: 10
+      flatline_max_samples: 25
+      saturation_prob: 0.0004
+      saturation_min_samples: 4
+      saturation_max_samples: 12
+
+pipeline:
+  common_rate_hz: 200
+  sync:
+    max_delay_ms: 100.0
+    corr_rate_hz: 500
+    min_signal_std_for_corr: 1.0e-3
+  filtering:
+    butter_order: 4
+    lowpass_cutoff_hz: 40.0
+    highpass_cutoff_hz: 0.3
+  dropout:
+    short_gap_max_ms: 100.0
+  anomaly_detection:
+    hampel_window_samples: 11
+    hampel_n_sigma: 4.5
+    flatline_min_samples: 8
+    flatline_tol: 1.0e-6
+    saturation_tol: 1.0e-4
+    isolation_forest_contamination: 0.02
