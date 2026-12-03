@@ -1,23 +1,119 @@
 # Suspension Digital Twin: AI-Enabled Ride Comfort Prediction
 
-## Goal
-Proof of concept: sensor fusion + quarter-car digital twin + ML comfort
-prediction (ISO 2631-1) with uncertainty and a supported/unsupported flag.
+## Project Goal
+End-to-end proof of concept combining **multi-rate sensor simulation & cleaning**, **Kalman filter sensor fusion**, a **2-DOF quarter-car physical digital twin**, **ISO 2631-1 ride comfort evaluation**, and **hybrid physics + ML residual modeling** with **conformal uncertainty quantification**, an **OOD supported-region gate**, and a **UCB damping recommender** — visualized in a 7-page Streamlit dashboard.
 
-## Pipeline
-Simulated sensors (noise, delay, dropout) -> sync/clean -> Kalman fusion
--> quarter-car twin -> residuals -> ML comfort model (+confidence) -> dashboard
+## Architecture
 
-## Folder structure
-configs/ data/ src/{simulator,sensors,pipeline,fusion,comfort,models,dashboard}
-tests/ notebooks/ mlruns/
+```mermaid
+flowchart LR
+    A["Phase 1: ISO 8608 Road + 2-DOF Quarter-Car Simulator (1000 Hz)"] --> B["Phase 2: Multi-Rate Sensors (noise, delay, dropout, anomalies)"]
+    B --> C["Phase 2: Sync, Butterworth Filter, Dropout Mask & Hampel/IForest"]
+    C --> D["Phase 3: 5-State Kalman Filter + RTS Smoother (OU Road, NIS Gate)"]
+    D --> E["Phase 4: ISO 2631-1 Wk Weighting (aw, VDV, Crest, MTVV)"]
+    D --> F["Phase 5: Nominal Quarter-Car Twin Baseline (aw_twin)"]
+    E --> G["Phase 5/6: Hybrid Residual LightGBM + 1D-CNN Ensemble"]
+    F --> G
+    G --> H["Phase 6: Split Conformal Intervals + OOD Gate + UCB Recommender"]
+    H --> I["Phase 7: 7-Page Streamlit & Plotly Dashboard"]
+```
 
-## Coding rules
+## Folder Structure
+```text
+configs/        YAML configuration files (scenarios, sensors, fusion, comfort, models, dashboard)
+data/           Generated parquet & CSV artifacts (raw, measured, processed, fused, comfort, models)
+src/
+  simulator/    ISO 8608 road generator & 2-DOF quarter-car ODE solver
+  sensors/      Multi-rate noisy/delayed/faulty sensor simulator
+  pipeline/     Cross-correlation sync, filtering, dropout & anomaly handling
+  fusion/       5-state Kalman filter, RTS smoother, observability & NIS/NEES checks
+  comfort/      ISO 2631-1 Wk filter and comfort metrics
+  models/       2s windowed dataset, twin baseline, LightGBM/CNN models, conformal, OOD, recommender, ablation
+  dashboard/    7-page Streamlit + Plotly app & cached data loaders
+tests/          Pytest test suites for every phase
+plots/          Diagnostic & validation plots
+mlruns/         Local MLflow experiment tracking
+```
+
+## How to Run Each Phase
+All parameters are loaded from `configs/*.yaml` with fixed `seed=42`. Activate `.venv` or invoke `.venv\Scripts\python.exe`:
+
+```powershell
+# Phase 1: Generate 256 Sobol-sampled quarter-car scenarios (data/raw/)
+.venv\Scripts\python.exe -m src.simulator.scenarios
+
+# Phase 2: Simulate faulty multi-rate sensors (data/measured/) and sync/clean (data/processed/)
+.venv\Scripts\python.exe -m src.sensors.sensor_sim
+.venv\Scripts\python.exe -m src.pipeline.clean
+
+# Phase 3: Run 5-state Kalman filter + RTS smoother (data/fused/)
+.venv\Scripts\python.exe -m src.fusion.runner
+
+# Phase 4: Compute ISO 2631-1 comfort metrics (data/comfort/comfort_metrics.parquet)
+.venv\Scripts\python.exe -m src.comfort.compute_comfort
+
+# Phase 5: Build 2s overlapping windows (n=2,304), nominal twin baseline, and CV/stress models
+.venv\Scripts\python.exe -m src.models.dataset
+.venv\Scripts\python.exe -m src.models.twin_baseline
+.venv\Scripts\python.exe -m src.models.comfort_model
+
+# Phase 6: Uncertainty (heteroscedastic LGBM + 5-seed 1D-CNN + conformal), OOD gate, recommender, ablation
+.venv\Scripts\python.exe -m src.models.phase6_runner
+.venv\Scripts\python.exe -m src.models.ablation
+
+# Phase 7: Launch Streamlit dashboard
+.venv\Scripts\streamlit.exe run src/dashboard/app.py
+
+# Run full pytest suite (27 tests)
+.venv\Scripts\python.exe -m pytest -v
+```
+
+## Results Summary (2 s Overlapping Windows: 2,304 CV / 342 Stress)
+
+### Model Comparison (GroupKFold CV vs Stress Split)
+| Split | Model | MAE [m/s²] | RMSE [m/s²] | R² |
+| :--- | :--- | :---: | :---: | :---: |
+| **CV (5-fold)** | `twin_only` | 0.4113 | 0.7855 | 0.7975 |
+| **CV (5-fold)** | `baseline` (LightGBM) | **0.1293** | **0.2926** | **0.9719** |
+| **CV (5-fold)** | `hybrid` (Twin + LGBM) | 0.1463 | 0.3106 | 0.9683 |
+| **CV (5-fold)** | `hybrid+ensemble` (1D-CNN) | 0.1516 | 0.3119 | 0.9681 |
+| **Stress** (`A–C, <70` → `D–E, ≥70`) | `twin_only` | 0.9369 | 1.2523 | 0.4691 |
+| **Stress** (`A–C, <70` → `D–E, ≥70`) | `baseline` (LightGBM) | 2.3828 | 2.9236 | -1.8937 |
+| **Stress** (`A–C, <70` → `D–E, ≥70`) | `hybrid` (Twin + LGBM) | **0.7445** | **1.0585** | **0.6207** |
+| **Stress** (`A–C, <70` → `D–E, ≥70`) | `hybrid+ensemble` (1D-CNN) | 0.8095 | 1.3428 | 0.3896 |
+
+- **Conformal 90% Coverage & Width:** CV = **88.4%** (width `0.648 m/s²`), Stress = **83.9%** (width `3.722 m/s²`).
+- **OOD / Supported-Region Gate:** CV unsupported rate = **6.6%** (`MAE supported = 0.118` vs `MAE unsupported = 0.706`); Stress unsupported rate = **100.0%**.
+- **Damping Recommender:** **96.0% accuracy (48 / 50 scenarios)** matching the ground-truth optimal damping setting.
+
+## Ablation Study
+| Variant | CV MAE | CV R² | CV 90% Coverage | Stress MAE | Stress R² | Stress 90% Coverage |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Full System (Kalman + Physics + Uncertainty + OOD)** | 0.1569 | 0.9628 | **88.4%** | **0.7873** | **0.5953** | **83.9%** |
+| **1. No Kalman Fusion (processed signals only)** | **0.1012** | **0.9806** | 88.6% | 2.7554 | -2.5773 | 5.6% |
+| **2. No Physics Twin (baseline LightGBM only)** | 0.1335 | 0.9696 | 89.4% | 2.5060 | -2.1110 | 22.2% |
+| **3. No Uncertainty / OOD Gate (point pred only)** | 0.1569 | 0.9628 | N/A | 0.7873 | 0.5953 | N/A |
+
+## Limitations
+- **Synthetic Data Only:** All road profiles, quarter-car dynamics, sensor noise, delays, dropouts, and faults are generated synthetically; no real vehicle CAN/IMU measurements were used.
+- **2-DOF Quarter-Car Simplification:** Neglects pitch, roll, heave-bounce coupling, nonlinear damper/bushing characteristics, and tire-enveloping effects present in full-vehicle dynamics.
+- **Nominal Twin Parameters:** The digital twin baseline uses nominal sprung mass (`300 kg`) and `medium` damping, relying on the ML residual model to capture load and damping variations.
+- **No Real Vehicle Validation:** ISO 2631-1 comfort metrics and OOD thresholds are not yet calibrated against physical test-track measurements or human subjective ride ratings.
+
+## Screenshots & Diagnostic Plots
+- **Streamlit Dashboard (Validation Page):**
+  ![Dashboard Validation Page](plots/dashboard_validation.png)
+- **Conformal Calibration & OOD Mahalanobis Distribution:**
+  ![Calibration and OOD](plots/phase6_calibration_and_ood.png)
+- **Predicted vs True Comfort & Feature Importance:**
+  ![Predicted vs True](plots/models_pred_vs_true.png)
+  ![Feature Importance](plots/models_feature_importance.png)
+
+## Coding Rules
 - Python 3.11+, type hints, docstrings on every function
-- All parameters come from YAML files in configs/, no hard-coded values
-- Fixed random seeds (seed=42) for reproducibility
-- Write pytest tests for every module
-- Run pytest before finishing any task
-- Split train/test by scenario (GroupKFold), never by row
-- Log experiments to MLflow
+- All parameters come from YAML files in `configs/`, no hard-coded values
+- Fixed random seeds (`seed=42`) for reproducibility
+- Write `pytest` tests for every module and run `pytest` before finishing any task
+- Split train/test by scenario (`GroupKFold`), never by row
+- Log experiments to MLflow (`./mlruns`)
 - Do not modify files outside the task scope
