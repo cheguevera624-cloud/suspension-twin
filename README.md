@@ -101,8 +101,24 @@ All parameters are loaded from `configs/*.yaml` with fixed `seed=42`. Activate `
 - **No Real Vehicle Validation:** ISO 2631-1 comfort metrics and OOD thresholds are not yet calibrated against physical test-track measurements or human subjective ride ratings.
 
 ## Screenshots & Diagnostic Plots
-- **Streamlit Dashboard (Validation Page):**
-  ![Dashboard Validation Page](plots/dashboard_validation.png)
+
+### Dashboard Pages (`docs/`)
+- **1. Overview:**
+  ![Page 1 Overview](docs/page_1_overview.png)
+- **2. Raw vs Fused:**
+  ![Page 2 Raw vs Fused](docs/page_2_raw_vs_fused.png)
+- **3. Simulation:**
+  ![Page 3 Simulation](docs/page_3_simulation.png)
+- **4. Comfort:**
+  ![Page 4 Comfort](docs/page_4_comfort.png)
+- **5. Scenario Comparison:**
+  ![Page 5 Scenario Comparison](docs/page_5_scenario_comparison.png)
+- **6. Damping Recommender:**
+  ![Page 6 Damping Recommender](docs/page_6_damping_recommender.png)
+- **7. Validation:**
+  ![Page 7 Validation](docs/page_7_validation.png)
+
+### Diagnostic Plots (`plots/`)
 - **Conformal Calibration & OOD Mahalanobis Distribution:**
   ![Calibration and OOD](plots/phase6_calibration_and_ood.png)
 - **Predicted vs True Comfort & Feature Importance:**
