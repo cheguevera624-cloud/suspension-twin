@@ -22,6 +22,7 @@ paths:
   metrics_summary: "data/models/metrics_summary.csv"
   phase6_summary: "data/models/phase6_summary.csv"
   recommender_results: "data/models/recommender_results.parquet"
+  ablation_summary: "data/models/ablation_summary.csv"
 
 thresholds:
   conformal_target_coverage: 0.90

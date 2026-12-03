@@ -48,6 +48,7 @@ def load_model_artifacts(paths: dict[str, str]) -> dict[str, pd.DataFrame]:
         "metrics_summary": pd.read_csv(paths["metrics_summary"]),
         "phase6_summary": pd.read_csv(paths["phase6_summary"]),
         "recommender": pd.read_parquet(paths["recommender_results"]),
+        "ablation_summary": pd.read_csv(paths["ablation_summary"]),
     }
 
 

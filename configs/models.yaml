@@ -98,3 +98,4 @@ phase6_paths:
   stress_uncertainty_path: "data/models/stress_uncertainty.parquet"
   phase6_summary_path: "data/models/phase6_summary.csv"
   recommender_path: "data/models/recommender_results.parquet"
+  ablation_summary_path: "data/models/ablation_summary.csv"

@@ -32,6 +32,7 @@ def test_dashboard_imports_and_loads_all_page_data() -> None:
     assert len(art["oof_uncertainty"]) == 2304
     assert len(art["stress_uncertainty"]) > 0
     assert len(art["recommender"]) == 50
+    assert len(art["ablation_summary"]) == 4
 
     sigs = load_scenario_signals("scenario_0000", paths)
     assert set(sigs.keys()) == {"raw", "meas_body", "meas_susp", "processed", "fused"}

@@ -372,6 +372,8 @@ def render_validation(
     st.dataframe(art["metrics_summary"], use_container_width=True, hide_index=True)
     st.subheader("Uncertainty Coverage, Width & OOD Summary")
     st.dataframe(art["phase6_summary"], use_container_width=True, hide_index=True)
+    st.subheader("Ablation Study")
+    st.dataframe(art["ablation_summary"], use_container_width=True, hide_index=True)
 
     oof_u = art["oof_uncertainty"]
     st_u = art["stress_uncertainty"]
