@@ -1,0 +1,39 @@
+app:
+  title: "Suspension Digital Twin — Ride Comfort & Uncertainty"
+  layout: "wide"
+  max_table_rows: 100
+
+paths:
+  scenarios_config: "configs/scenarios.yaml"
+  sensors_config: "configs/sensors.yaml"
+  comfort_config: "configs/comfort.yaml"
+  models_config: "configs/models.yaml"
+  raw_dir: "data/raw"
+  raw_metadata: "data/raw/metadata.csv"
+  measured_dir: "data/measured"
+  processed_dir: "data/processed"
+  fused_dir: "data/fused"
+  fusion_summary: "data/fused/fusion_summary.csv"
+  comfort_table: "data/comfort/comfort_metrics.parquet"
+  window_dataset: "data/models/window_dataset.parquet"
+  oof_predictions: "data/models/oof_predictions.parquet"
+  oof_uncertainty: "data/models/oof_uncertainty.parquet"
+  stress_uncertainty: "data/models/stress_uncertainty.parquet"
+  metrics_summary: "data/models/metrics_summary.csv"
+  phase6_summary: "data/models/phase6_summary.csv"
+  recommender_results: "data/models/recommender_results.parquet"
+
+thresholds:
+  conformal_target_coverage: 0.90
+  calibration_levels: [0.50, 0.60, 0.70, 0.80, 0.90, 0.95]
+  maha_clip_max: 20.0
+  speed_bins_kmh: [20.0, 40.0, 60.0, 80.0, 100.0]
+
+pages:
+  - "1. Overview"
+  - "2. Raw vs Fused"
+  - "3. Simulation"
+  - "4. Comfort"
+  - "5. Scenario Comparison"
+  - "6. Damping Recommender"
+  - "7. Validation"
