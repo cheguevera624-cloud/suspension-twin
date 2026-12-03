@@ -1,0 +1,100 @@
+seed: 42
+
+mlflow:
+  tracking_uri: "./mlruns"
+  experiment_name: "suspension_comfort_prediction"
+
+paths:
+  scenarios_config: "configs/scenarios.yaml"
+  comfort_config: "configs/comfort.yaml"
+  raw_metadata: "data/raw/metadata.csv"
+  processed_dir: "data/processed"
+  fused_dir: "data/fused"
+  comfort_table: "data/comfort/comfort_metrics.parquet"
+  models_dir: "data/models"
+  dataset_path: "data/models/window_dataset.parquet"
+  oof_path: "data/models/oof_predictions.parquet"
+  stress_path: "data/models/stress_predictions.parquet"
+  metrics_summary_path: "data/models/metrics_summary.csv"
+
+windowing:
+  window_s: 2.0
+  stride_s: 1.0
+
+features:
+  band_power_hz:
+    - [0.5, 2.0]
+    - [2.0, 5.0]
+    - [5.0, 10.0]
+    - [10.0, 20.0]
+  categorical_columns:
+    - "damping_setting"
+    - "road_class"
+  numeric_columns:
+    - "aw_fused"
+    - "band_power_0_5_2_0"
+    - "band_power_2_0_5_0"
+    - "band_power_5_0_10_0"
+    - "band_power_10_0_20_0"
+    - "crest_fused"
+    - "vdv_fused"
+    - "susp_travel_rms_fused"
+    - "mean_kalman_std"
+    - "valid_fraction"
+    - "speed_kmh"
+    - "sprung_mass_kg"
+
+cv:
+  n_splits: 5
+
+stress_split:
+  train_road_classes: ["A", "B", "C"]
+  train_max_speed_kmh: 70.0
+  test_road_classes: ["D", "E"]
+  test_min_speed_kmh: 70.0
+
+lightgbm:
+  n_estimators: 200
+  learning_rate: 0.05
+  num_leaves: 31
+  min_child_samples: 10
+  subsample: 0.8
+  colsample_bytree: 0.8
+  random_state: 42
+  n_jobs: -1
+  verbose: -1
+
+uncertainty:
+  cal_fraction: 0.2
+  conformal_alpha: 0.10
+  calibration_levels: [0.50, 0.60, 0.70, 0.80, 0.90, 0.95]
+  min_sigma: 0.02
+  cnn_ensemble:
+    n_models: 5
+    epochs: 20
+    batch_size: 64
+    learning_rate: 1.0e-3
+    hidden_channels: 16
+    signal_channels:
+      - "body_acc_est"
+      - "suspension_travel_est"
+      - "std_z_r"
+      - "std_z_s"
+    expected_seq_len: 400
+
+ood_gate:
+  mahalanobis_quantile: 0.95
+  cov_reg: 1.0e-4
+  isolation_forest_contamination: 0.05
+  min_pct_nis_in_bounds: 50.0
+  max_mean_nis: 8.0
+
+recommender:
+  damping_options: ["soft", "medium", "firm"]
+  n_eval_scenarios: 50
+
+phase6_paths:
+  oof_uncertainty_path: "data/models/oof_uncertainty.parquet"
+  stress_uncertainty_path: "data/models/stress_uncertainty.parquet"
+  phase6_summary_path: "data/models/phase6_summary.csv"
+  recommender_path: "data/models/recommender_results.parquet"
