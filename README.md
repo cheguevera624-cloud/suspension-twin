@@ -64,8 +64,32 @@ All parameters are loaded from `configs/*.yaml` with fixed `seed=42`. Activate `
 # Phase 7: Launch Streamlit dashboard
 .venv\Scripts\streamlit.exe run src/dashboard/app.py
 
-# Run full pytest suite (27 tests)
+# FastAPI + 3D Web App (local development)
+.venv\Scripts\uvicorn.exe src.api.main:app --port 8000
+npm --prefix web run dev
+
+# Run full pytest suite (33 tests)
 .venv\Scripts\python.exe -m pytest -v
+```
+
+## Deployment
+
+### 1. FastAPI Backend (Docker)
+Build and run the containerized FastAPI inference & playback service (uses `requirements-api.txt` and `Dockerfile`):
+```bash
+docker build -t suspension-twin-api .
+docker run -d -p 8000:8000 --name suspension-api suspension-twin-api
+```
+Deploy this container to any Docker host (Render, Railway, Fly.io, Google Cloud Run); it binds `0.0.0.0:${PORT:-8000}` and serves `/scenarios`, `/playback/{scenario_id}`, `/predict`, `/recommend`, and `/validation`.
+
+### 2. 3D Web App (Vercel)
+`web/vercel.json` configures Vite builds (`npm run build` -> `dist/`).
+1. Import the repository in Vercel and set **Root Directory** to `web`.
+2. Add the environment variable `VITE_API_URL` pointing to your deployed FastAPI URL (e.g. `https://your-api.onrender.com`; see `web/.env.example` for local default `http://localhost:8000`).
+3. Deploy via the Vercel dashboard or CLI:
+```bash
+cd web
+npx vercel --prod
 ```
 
 ## Results Summary (2 s Overlapping Windows: 2,304 CV / 342 Stress)

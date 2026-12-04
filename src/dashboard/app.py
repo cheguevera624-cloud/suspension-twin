@@ -100,7 +100,7 @@ def render_overview(
         }
         for name, s in sensors_cfg.items()
     ]
-    st.dataframe(pd.DataFrame(sensor_rows), use_container_width=True, hide_index=True)
+    st.dataframe(pd.DataFrame(sensor_rows), width='stretch', hide_index=True)
 
     st.subheader("Key Assumptions & ISO 2631-1 Metrics")
     st.markdown(
@@ -115,7 +115,7 @@ def render_overview(
         on="scenario_id",
         how="left",
     )
-    st.dataframe(merged.head(max_rows), use_container_width=True, hide_index=True)
+    st.dataframe(merged.head(max_rows), width='stretch', hide_index=True)
 
 
 def render_raw_vs_fused(scenario_id: str, paths: dict[str, str]) -> None:
@@ -207,7 +207,7 @@ def render_raw_vs_fused(scenario_id: str, paths: dict[str, str]) -> None:
 
     fig.update_layout(height=780, margin=dict(t=40, b=20))
     fig.update_xaxes(title_text="Time [s]", row=3, col=1)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width='stretch')
     st.caption("Shaded regions: gray = long dropout (masked), red = detected anomaly.")
 
 
@@ -233,7 +233,7 @@ def render_simulation(scenario_id: str, paths: dict[str, str]) -> None:
     fig.add_trace(go.Scatter(x=fused_df["time_s"], y=residual, name="Residual", line=dict(color="#7c3aed", width=1.2)), row=2, col=1)
     fig.update_layout(height=580)
     fig.update_xaxes(title_text="Time [s]", row=2, col=1)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width='stretch')
 
 
 def render_comfort(
@@ -285,11 +285,11 @@ def render_comfort(
     fig.add_trace(go.Scatter(x=win_df["window_idx"], y=win_df["pred_hybrid"], mode="lines+markers", name="Predicted aw (Hybrid)", line=dict(color="#1d4ed8")))
     fig.add_trace(go.Scatter(x=win_df["window_idx"], y=win_df["aw_true"], mode="lines+markers", name="aw_true", line=dict(color="#16a34a")))
     fig.update_layout(title="2s Windowed Predictions vs Ground Truth", xaxis_title="Window Index", yaxis_title="aw [m/s²]", height=400)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width='stretch')
 
     disp = win_df[["window_idx", "aw_true", "pred_hybrid", "ci_lower", "ci_upper", "sigma_aleatoric", "sigma_epistemic", "supported"]].copy()
     disp["abs_error"] = (disp["aw_true"] - disp["pred_hybrid"]).abs()
-    st.dataframe(disp, use_container_width=True, hide_index=True)
+    st.dataframe(disp, width='stretch', hide_index=True)
 
 
 def render_scenario_comparison(
@@ -315,16 +315,16 @@ def render_scenario_comparison(
         color_continuous_scale="YlOrRd",
         title="Mean Predicted aw [m/s²] by Road Class and Speed Bin",
     )
-    st.plotly_chart(fig_hm, use_container_width=True)
+    st.plotly_chart(fig_hm, width='stretch')
 
     c1, c2 = st.columns(2)
     with c1:
         fig_box1 = px.box(merged, x="road_class", y="abs_error", color="damping_setting", title="Prediction Error by Road Class & Damping")
-        st.plotly_chart(fig_box1, use_container_width=True)
+        st.plotly_chart(fig_box1, width='stretch')
     with c2:
         merged["load_bin"] = pd.qcut(merged["sprung_mass_kg"], q=3, labels=["Light", "Medium", "Heavy"]).astype(str)
         fig_box2 = px.box(merged, x="load_bin", y="pred_hybrid", color="road_class", title="Predicted aw by Load Bin & Road Class")
-        st.plotly_chart(fig_box2, use_container_width=True)
+        st.plotly_chart(fig_box2, width='stretch')
 
 
 def render_recommender(scenario_id: str, rec_df: pd.DataFrame) -> None:
@@ -354,11 +354,11 @@ def render_recommender(scenario_id: str, rec_df: pd.DataFrame) -> None:
             color="Damping",
             title=f"{scenario_id} — Recommended: {r['recommended_damping']} (Pred CI [{r['rec_ci_lower']:.3f}, {r['rec_ci_upper']:.3f}])",
         )
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width='stretch')
     else:
         st.info(f"`{scenario_id}` is outside the 50-scenario recommender benchmark subset; showing full benchmark table below.")
 
-    st.dataframe(rec_df, use_container_width=True, hide_index=True)
+    st.dataframe(rec_df, width='stretch', hide_index=True)
 
 
 def render_validation(
@@ -369,11 +369,11 @@ def render_validation(
     """Render Page 7: Validation, Calibration, OOD Histogram, NIS, Unsupported list."""
     st.header("7. Validation, Calibration, OOD & Consistency")
     st.subheader("CV vs Stress-Split Metrics")
-    st.dataframe(art["metrics_summary"], use_container_width=True, hide_index=True)
+    st.dataframe(art["metrics_summary"], width='stretch', hide_index=True)
     st.subheader("Uncertainty Coverage, Width & OOD Summary")
-    st.dataframe(art["phase6_summary"], use_container_width=True, hide_index=True)
+    st.dataframe(art["phase6_summary"], width='stretch', hide_index=True)
     st.subheader("Ablation Study")
-    st.dataframe(art["ablation_summary"], use_container_width=True, hide_index=True)
+    st.dataframe(art["ablation_summary"], width='stretch', hide_index=True)
 
     oof_u = art["oof_uncertainty"]
     st_u = art["stress_uncertainty"]
@@ -388,7 +388,7 @@ def render_validation(
         fig_cal.add_trace(go.Scatter(x=levels, y=cv_obs, mode="lines+markers", name="5-Fold CV"))
         fig_cal.add_trace(go.Scatter(x=levels, y=st_obs, mode="lines+markers", name="Stress Split"))
         fig_cal.update_layout(title="Conformal Reliability Diagram", xaxis_title="Nominal Coverage", yaxis_title="Observed Coverage")
-        st.plotly_chart(fig_cal, use_container_width=True)
+        st.plotly_chart(fig_cal, width='stretch')
 
     with c2:
         clip_max = float(cfg["thresholds"]["maha_clip_max"])
@@ -396,16 +396,16 @@ def render_validation(
         fig_ood.add_trace(go.Histogram(x=np.clip(oof_u["maha_dist"], 0, clip_max), name="CV Test", opacity=0.6, histnorm="probability density"))
         fig_ood.add_trace(go.Histogram(x=np.clip(st_u["maha_dist"], 0, clip_max), name="Stress Split", opacity=0.6, histnorm="probability density"))
         fig_ood.update_layout(barmode="overlay", title="OOD Mahalanobis Distance: CV vs Stress", xaxis_title="Mahalanobis Distance", yaxis_title="Density")
-        st.plotly_chart(fig_ood, use_container_width=True)
+        st.plotly_chart(fig_ood, width='stretch')
 
     fig_nis = px.histogram(fusion_df, x="pct_nis_in_bounds", nbins=25, title="Kalman NIS Consistency Across 256 Scenarios (% in 95% χ² Bounds)")
-    st.plotly_chart(fig_nis, use_container_width=True)
+    st.plotly_chart(fig_nis, width='stretch')
 
     st.subheader("Unsupported / OOD Windows (CV Test Folds)")
     unsup = oof_u[~oof_u["supported"].to_numpy(bool)][
         ["scenario_id", "window_idx", "road_class", "speed_kmh", "maha_dist", "aw_true", "pred_hybrid"]
     ]
-    st.dataframe(unsup.head(int(cfg["app"]["max_table_rows"])), use_container_width=True, hide_index=True)
+    st.dataframe(unsup.head(int(cfg["app"]["max_table_rows"])), width='stretch', hide_index=True)
 
 
 def main() -> None:

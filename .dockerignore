@@ -1,0 +1,11 @@
+.venv/
+web/node_modules/
+web/dist/
+mlruns/
+plots/
+docs/
+notebooks/
+.git/
+.pytest_cache/
+__pycache__/
+*.pyc
