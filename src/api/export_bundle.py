@@ -17,10 +17,15 @@ from src.models.uncertainty import (
 
 
 def export_inference_bundle(
-    config_path: Path | str = "configs/models.yaml",
-    bundle_path: Path | str = "data/models/inference_bundle.joblib",
+    api_config_path: Path | str = "configs/api.yaml",
 ) -> Path:
     """Train once offline and serialize model, conformal quantile, and OOD gate."""
+    import yaml
+
+    with Path(api_config_path).open("r", encoding="utf-8") as f:
+        api_cfg = yaml.safe_load(f)
+    config_path = api_cfg["paths"]["models_config"]
+    bundle_path = api_cfg["paths"]["inference_bundle"]
     cfg = load_models_config(config_path)
     paths = cfg["paths"]
     unc_cfg = cfg["uncertainty"]

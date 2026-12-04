@@ -36,11 +36,11 @@ class RecommendRequest(BaseModel):
 
 
 @lru_cache(maxsize=1)
-def _load_artifacts() -> dict[str, Any]:
+def _load_artifacts(api_config_path: str = "configs/api.yaml") -> dict[str, Any]:
     """Load all saved configs, tables, and serialized model bundle once."""
-    with Path("configs/dashboard.yaml").open("r", encoding="utf-8") as f:
-        dash_cfg = yaml.safe_load(f)
-    paths = dash_cfg["paths"]
+    with Path(api_config_path).open("r", encoding="utf-8") as f:
+        api_cfg = yaml.safe_load(f)
+    paths = api_cfg["paths"]
     with Path(paths["scenarios_config"]).open("r", encoding="utf-8") as f:
         scenarios_cfg = yaml.safe_load(f)
     with Path(paths["comfort_config"]).open("r", encoding="utf-8") as f:
@@ -55,13 +55,14 @@ def _load_artifacts() -> dict[str, Any]:
     scenarios_df["supported"] = scenarios_df["supported"].fillna(False).astype(bool)
 
     window_df = pd.read_parquet(paths["window_dataset"])
-    bundle = joblib.load("data/models/inference_bundle.joblib")
+    bundle = joblib.load(paths["inference_bundle"])
     metrics_sum = pd.read_csv(paths["metrics_summary"]).replace({np.nan: None})
     phase6_sum = pd.read_csv(paths["phase6_summary"]).replace({np.nan: None})
     ablation_sum = pd.read_csv(paths["ablation_summary"]).replace({np.nan: None})
     rec_df = pd.read_parquet(paths["recommender_results"])
 
     return {
+        "api_cfg": api_cfg["api"],
         "paths": paths,
         "scenarios_cfg": scenarios_cfg,
         "comfort_cfg": comfort_cfg,
@@ -181,8 +182,11 @@ def get_playback(scenario_id: str) -> dict[str, Any]:
     fused_df = pd.read_parquet(Path(paths["fused_dir"]) / f"{scenario_id}.parquet")
     twin_df = simulate_twin_from_fused_road(fused_df, art["scenarios_cfg"])
 
-    # Common 100 Hz grid over first 5 s (500 samples)
-    t_100 = np.arange(0.0, 5.0, 0.01)
+    # Common grid over configured duration & sample rate (e.g. 5s @ 100 Hz = 500 samples)
+    api_settings = art["api_cfg"]
+    fs_out = int(api_settings["playback_rate_hz"])
+    dur_out = float(api_settings["playback_duration_s"])
+    t_100 = np.arange(0.0, dur_out, 1.0 / fs_out)
 
     def _interp_col(t_src: np.ndarray, y_src: np.ndarray) -> np.ndarray:
         return np.interp(t_100, t_src, y_src)
@@ -198,7 +202,7 @@ def get_playback(scenario_id: str) -> dict[str, Any]:
 
     return {
         "scenario_id": scenario_id,
-        "sample_rate_hz": 100,
+        "sample_rate_hz": fs_out,
         "time_s": _to_json_list(t_100),
         "raw_body_acc": _to_json_list(meas_b["body_acc"].to_numpy()[idx_mb]),
         "processed_body_acc": _to_json_list(proc_df["body_acc"].to_numpy()[idx_proc]),
@@ -242,7 +246,7 @@ def predict_comfort(req: PredictRequest) -> dict[str, Any]:
 def recommend_damping(req: RecommendRequest) -> dict[str, Any]:
     """Evaluate all 3 damping settings and recommend the one with lowest UCB."""
     art = _load_artifacts()
-    damping_options = ["soft", "medium", "firm"]
+    damping_options = list(art["api_cfg"]["damping_options"])
     options = []
     for damp in damping_options:
         row_df = _build_template_row(

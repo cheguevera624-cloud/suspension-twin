@@ -1,0 +1,24 @@
+api:
+  title: "Suspension Digital Twin API"
+  version: "1.0.0"
+  cors_origins: ["*"]
+  playback_duration_s: 5.0
+  playback_rate_hz: 100
+  damping_options: ["soft", "medium", "firm"]
+
+paths:
+  scenarios_config: "configs/scenarios.yaml"
+  comfort_config: "configs/comfort.yaml"
+  models_config: "configs/models.yaml"
+  raw_dir: "data/raw"
+  measured_dir: "data/measured"
+  processed_dir: "data/processed"
+  fused_dir: "data/fused"
+  comfort_table: "data/comfort/comfort_metrics.parquet"
+  window_dataset: "data/models/window_dataset.parquet"
+  oof_uncertainty: "data/models/oof_uncertainty.parquet"
+  inference_bundle: "data/models/inference_bundle.joblib"
+  metrics_summary: "data/models/metrics_summary.csv"
+  phase6_summary: "data/models/phase6_summary.csv"
+  ablation_summary: "data/models/ablation_summary.csv"
+  recommender_results: "data/models/recommender_results.parquet"
