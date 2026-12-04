@@ -16,15 +16,19 @@ from src.models.comfort_model import build_lgbm_pipeline
 
 
 class ResidualCNN1D(nn.Module):
-    """1D-CNN fusing windowed time-series channels with tabular scenario features."""
+    """Multi-scale dilated TCN/1D-CNN fusing windowed signals with tabular features."""
 
     def __init__(self, n_channels: int, n_tabular: int, hidden: int = 16) -> None:
         super().__init__()
         self.conv = nn.Sequential(
-            nn.Conv1d(n_channels, hidden, kernel_size=7, padding=3),
+            nn.Conv1d(n_channels, hidden, kernel_size=5, padding=2, dilation=1),
+            nn.BatchNorm1d(hidden),
             nn.ReLU(),
-            nn.MaxPool1d(2),
-            nn.Conv1d(hidden, hidden * 2, kernel_size=5, padding=2),
+            nn.Conv1d(hidden, hidden * 2, kernel_size=5, padding=4, dilation=2),
+            nn.BatchNorm1d(hidden * 2),
+            nn.ReLU(),
+            nn.Conv1d(hidden * 2, hidden * 2, kernel_size=5, padding=8, dilation=4),
+            nn.BatchNorm1d(hidden * 2),
             nn.ReLU(),
             nn.AdaptiveAvgPool1d(1),
         )
@@ -33,6 +37,7 @@ class ResidualCNN1D(nn.Module):
             nn.ReLU(),
         )
         self.head = nn.Sequential(
+            nn.Dropout(0.1),
             nn.Linear(hidden * 2 + hidden, hidden),
             nn.ReLU(),
             nn.Linear(hidden, 1),

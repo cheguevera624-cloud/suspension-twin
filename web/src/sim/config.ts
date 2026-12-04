@@ -21,16 +21,16 @@ export const SIM_CONFIG = {
   },
   vehicle: {
     sprungMassNominalKg: 300.0,
-    sprungMassMinKg: 250.0,
-    sprungMassMaxKg: 400.0,
+    sprungMassMinKg: 220.0,
+    sprungMassMaxKg: 450.0,
     unsprungMassKg: 40.0,
     suspensionStiffnessNm: 22000.0,
     tireStiffnessNm: 200000.0,
     tireDampingNsm: 100.0,
     dampingSettings: {
-      soft: 1000.0,
+      soft: 800.0,
       medium: 1800.0,
-      firm: 2800.0,
+      firm: 3200.0,
     } as Record<DampingSetting, number>,
   },
   comfortThresholds: {

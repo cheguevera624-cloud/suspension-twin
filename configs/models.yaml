@@ -64,6 +64,12 @@ lightgbm:
   n_jobs: -1
   verbose: -1
 
+calibration:
+  n_calib_scenarios: 20
+
+optuna:
+  n_trials: 15
+
 uncertainty:
   cal_fraction: 0.2
   conformal_alpha: 0.10

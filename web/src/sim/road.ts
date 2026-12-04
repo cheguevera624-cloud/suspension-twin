@@ -68,3 +68,30 @@ export function generateIso8608Profile(
 
   return { timeS, zR, zRDot };
 }
+
+export type RoadEventType = "none" | "bump" | "pothole";
+
+export function injectRoadEvent(
+  profile: RoadProfile,
+  eventType: RoadEventType,
+  centerTimeS: number = 2.0
+): RoadProfile {
+  if (eventType === "none") return profile;
+  const n = profile.timeS.length;
+  const zR = new Float64Array(profile.zR);
+  const zRDot = new Float64Array(profile.zRDot);
+
+  const widthS = eventType === "bump" ? 0.35 : 0.22;
+  const ampM = eventType === "bump" ? 0.065 : -0.075;
+  const halfW = widthS / 2.0;
+
+  for (let k = 0; k < n; k++) {
+    const dt = profile.timeS[k] - centerTimeS;
+    if (Math.abs(dt) <= halfW) {
+      const phase = ((dt + halfW) / widthS) * Math.PI;
+      zR[k] += ampM * Math.sin(phase);
+      zRDot[k] += ampM * (Math.PI / widthS) * Math.cos(phase);
+    }
+  }
+  return { timeS: profile.timeS, zR, zRDot };
+}

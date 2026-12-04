@@ -13,7 +13,7 @@ def test_get_scenarios_and_cors() -> None:
     assert resp.status_code == 200
     assert resp.headers.get("access-control-allow-origin") in ("*", "http://localhost:3000")
     data = resp.json()
-    assert len(data) == 256
+    assert len(data) >= 256
 
     resp_c = client.get("/scenarios?road_class=C")
     assert resp_c.status_code == 200

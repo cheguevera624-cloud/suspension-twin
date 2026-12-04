@@ -1,5 +1,7 @@
 """Nominal quarter-car digital twin baseline driven by fused road estimates."""
 
+from concurrent.futures import ProcessPoolExecutor
+import os
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +37,22 @@ def simulate_twin_from_fused_road(
     )
 
 
+def _twin_one_scenario(
+    args: tuple[str, list[tuple[int, float, float]], Path, dict[str, Any], dict[str, Any], int]
+) -> list[tuple[int, float]]:
+    sid, win_specs, fused_dir, scenarios_cfg, wk_cfg, min_valid = args
+    fused_df = pd.read_parquet(fused_dir / f"{sid}.parquet")
+    twin_df = simulate_twin_from_fused_road(fused_df, scenarios_cfg)
+    out = []
+    for row_idx, t_start, t_end in win_specs:
+        win = twin_df[(twin_df["time_s"] >= t_start) & (twin_df["time_s"] < t_end)]
+        t_win = win["time_s"].to_numpy()
+        fs_twin = 1.0 / float(t_win[1] - t_win[0])
+        aw_w = weighted_rms(win["body_acc_m_s2"].to_numpy(), fs_twin, wk_cfg, min_valid_samples=min_valid)
+        out.append((row_idx, aw_w))
+    return out
+
+
 def add_twin_baseline(
     dataset_df: pd.DataFrame | None = None,
     config_path: Path | str = "configs/models.yaml",
@@ -51,22 +69,27 @@ def add_twin_baseline(
     df = pd.read_parquet(paths["dataset_path"]) if dataset_df is None else dataset_df.copy()
     fused_dir = Path(paths["fused_dir"])
 
-    twin_cache: dict[str, pd.DataFrame] = {}
-    aw_twin_vals = np.zeros(len(df), dtype=float)
-
+    grouped: dict[str, list[tuple[int, float, float]]] = {}
     for idx, row in enumerate(df.itertuples(index=False)):
-        sid = str(row.scenario_id)
-        if sid not in twin_cache:
-            fused_df = pd.read_parquet(fused_dir / f"{sid}.parquet")
-            twin_cache[sid] = simulate_twin_from_fused_road(fused_df, scenarios_cfg)
-
-        twin_df = twin_cache[sid]
-        win = twin_df[(twin_df["time_s"] >= float(row.t_start_s)) & (twin_df["time_s"] < float(row.t_end_s))]
-        t_win = win["time_s"].to_numpy()
-        fs_twin = 1.0 / float(t_win[1] - t_win[0])
-        aw_twin_vals[idx] = weighted_rms(
-            win["body_acc_m_s2"].to_numpy(), fs_twin, wk_cfg, min_valid_samples=min_valid
+        grouped.setdefault(str(row.scenario_id), []).append(
+            (idx, float(row.t_start_s), float(row.t_end_s))
         )
+
+    tasks = [
+        (sid, specs, fused_dir, scenarios_cfg, wk_cfg, min_valid)
+        for sid, specs in grouped.items()
+    ]
+    if len(tasks) <= 8:
+        nested = [_twin_one_scenario(t) for t in tasks]
+    else:
+        max_workers = min(os.cpu_count() or 4, 12)
+        with ProcessPoolExecutor(max_workers=max_workers) as pool:
+            nested = list(pool.map(_twin_one_scenario, tasks, chunksize=8))
+
+    aw_twin_vals = np.zeros(len(df), dtype=float)
+    for sub in nested:
+        for row_idx, val in sub:
+            aw_twin_vals[row_idx] = val
 
     df["aw_twin"] = aw_twin_vals
     df["residual_target"] = df["aw_true"] - df["aw_twin"]

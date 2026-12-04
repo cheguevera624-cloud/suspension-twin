@@ -1,5 +1,7 @@
 """Batch Kalman fusion runner, NEES consistency checks, and summary reporter."""
 
+from concurrent.futures import ProcessPoolExecutor
+import os
 from pathlib import Path
 from typing import Any
 
@@ -170,6 +172,36 @@ def fuse_scenario(
     return fused_df, summary
 
 
+def _fuse_one_scenario(
+    args: tuple[str, str, str, float, str, float, dict[str, Any], dict[str, Any], dict[str, Any], Path, Path]
+) -> dict[str, Any]:
+    sid, raw_path, road_class, speed_kmh, damping_setting, sprung_mass_kg, fusion_cfg, scenarios_cfg, sensors_cfg, processed_dir, fused_dir = args
+    proc_df = pd.read_parquet(processed_dir / f"{sid}.parquet")
+    raw_df = pd.read_parquet(raw_path)
+
+    fused_df, stats = fuse_scenario(
+        proc_df=proc_df,
+        raw_df=raw_df,
+        sprung_mass_kg=sprung_mass_kg,
+        damping_setting=damping_setting,
+        speed_kmh=speed_kmh,
+        fusion_cfg=fusion_cfg,
+        scenarios_cfg=scenarios_cfg,
+        sensors_cfg=sensors_cfg,
+    )
+
+    out_path = fused_dir / f"{sid}.parquet"
+    fused_df.to_parquet(out_path, index=False)
+
+    return {
+        "scenario_id": sid,
+        "road_class": road_class,
+        "speed_kmh": speed_kmh,
+        "parquet_path": str(out_path).replace("\\", "/"),
+        **stats,
+    }
+
+
 def run_fusion(config_path: Path | str = "configs/fusion.yaml") -> pd.DataFrame:
     """Run Kalman fusion across all processed scenarios and save outputs + summary CSV."""
     fusion_cfg = _load_yaml(config_path)
@@ -182,35 +214,28 @@ def run_fusion(config_path: Path | str = "configs/fusion.yaml") -> pd.DataFrame:
     fused_dir = Path(paths["fused_dir"])
     fused_dir.mkdir(parents=True, exist_ok=True)
 
-    summary_rows: list[dict[str, Any]] = []
-
-    for row in raw_meta.itertuples(index=False):
-        sid = str(row.scenario_id)
-        proc_df = pd.read_parquet(processed_dir / f"{sid}.parquet")
-        raw_df = pd.read_parquet(row.parquet_path)
-
-        fused_df, stats = fuse_scenario(
-            proc_df=proc_df,
-            raw_df=raw_df,
-            sprung_mass_kg=float(row.sprung_mass_kg),
-            damping_setting=str(row.damping_setting),
-            speed_kmh=float(row.speed_kmh),
-            fusion_cfg=fusion_cfg,
-            scenarios_cfg=scenarios_cfg,
-            sensors_cfg=sensors_cfg,
+    tasks = [
+        (
+            str(row.scenario_id),
+            str(row.parquet_path),
+            str(row.road_class),
+            float(row.speed_kmh),
+            str(row.damping_setting),
+            float(row.sprung_mass_kg),
+            fusion_cfg,
+            scenarios_cfg,
+            sensors_cfg,
+            processed_dir,
+            fused_dir,
         )
-
-        out_path = fused_dir / f"{sid}.parquet"
-        fused_df.to_parquet(out_path, index=False)
-
-        stats_row = {
-            "scenario_id": sid,
-            "road_class": str(row.road_class),
-            "speed_kmh": float(row.speed_kmh),
-            "parquet_path": str(out_path).replace("\\", "/"),
-            **stats,
-        }
-        summary_rows.append(stats_row)
+        for row in raw_meta.itertuples(index=False)
+    ]
+    if len(tasks) <= 8:
+        summary_rows = [_fuse_one_scenario(t) for t in tasks]
+    else:
+        max_workers = min(os.cpu_count() or 4, 12)
+        with ProcessPoolExecutor(max_workers=max_workers) as pool:
+            summary_rows = list(pool.map(_fuse_one_scenario, tasks, chunksize=8))
 
     summary_df = pd.DataFrame(summary_rows)
     summary_df.to_csv(paths["fusion_summary"], index=False)

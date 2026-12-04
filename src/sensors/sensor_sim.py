@@ -1,5 +1,7 @@
 """Simulated sensor models with noise, delay, drift, dropouts, and anomalies."""
 
+from concurrent.futures import ProcessPoolExecutor
+import os
 from pathlib import Path
 from typing import Any
 
@@ -250,6 +252,38 @@ def simulate_scenario_sensors(
     return results
 
 
+def _sim_one_sensor_scenario(
+    args: tuple[str, str, float, dict[str, Any], int, Path]
+) -> list[dict[str, Any]]:
+    sid, raw_path, speed_kmh, sensors_cfg, seed, measured_dir = args
+    raw_df = pd.read_parquet(raw_path)
+    sensor_dfs = simulate_scenario_sensors(
+        raw_df=raw_df,
+        speed_kmh=speed_kmh,
+        sensors_cfg=sensors_cfg,
+        seed=seed,
+    )
+    rows: list[dict[str, Any]] = []
+    for sensor_name, s_df in sensor_dfs.items():
+        out_file = measured_dir / f"{sid}_{sensor_name}.parquet"
+        s_df.to_parquet(out_file, index=False)
+        counts = s_df["fault_label"].value_counts().to_dict()
+        rows.append(
+            {
+                "scenario_id": sid,
+                "sensor": sensor_name,
+                "n_samples": len(s_df),
+                "n_spike": int(counts.get("spike", 0)),
+                "n_flatline": int(counts.get("flatline", 0)),
+                "n_saturation": int(counts.get("saturation", 0)),
+                "n_dropout_short": int(counts.get("dropout_short", 0)),
+                "n_dropout_long": int(counts.get("dropout_long", 0)),
+                "parquet_path": str(out_file).replace("\\", "/"),
+            }
+        )
+    return rows
+
+
 def run_sensor_simulation(config_path: Path | str = "configs/sensors.yaml") -> pd.DataFrame:
     """Simulate all sensors for every scenario in raw metadata and save to disk.
 
@@ -272,37 +306,25 @@ def run_sensor_simulation(config_path: Path | str = "configs/sensors.yaml") -> p
     measured_dir = Path(paths["measured_dir"])
     measured_dir.mkdir(parents=True, exist_ok=True)
 
-    fault_rows: list[dict[str, Any]] = []
-
-    for idx, row in enumerate(raw_meta.itertuples(index=False)):
-        scenario_id = str(row.scenario_id)
-        raw_df = pd.read_parquet(row.parquet_path)
-        sensor_dfs = simulate_scenario_sensors(
-            raw_df=raw_df,
-            speed_kmh=float(row.speed_kmh),
-            sensors_cfg=sensors_cfg,
-            seed=base_seed + idx,
+    tasks = [
+        (
+            str(row.scenario_id),
+            str(row.parquet_path),
+            float(row.speed_kmh),
+            sensors_cfg,
+            base_seed + idx,
+            measured_dir,
         )
+        for idx, row in enumerate(raw_meta.itertuples(index=False))
+    ]
+    if len(tasks) <= 8:
+        nested = [_sim_one_sensor_scenario(t) for t in tasks]
+    else:
+        max_workers = min(os.cpu_count() or 4, 12)
+        with ProcessPoolExecutor(max_workers=max_workers) as pool:
+            nested = list(pool.map(_sim_one_sensor_scenario, tasks, chunksize=8))
 
-        for sensor_name, s_df in sensor_dfs.items():
-            out_file = measured_dir / f"{scenario_id}_{sensor_name}.parquet"
-            s_df.to_parquet(out_file, index=False)
-
-            counts = s_df["fault_label"].value_counts().to_dict()
-            fault_rows.append(
-                {
-                    "scenario_id": scenario_id,
-                    "sensor": sensor_name,
-                    "n_samples": len(s_df),
-                    "n_spike": int(counts.get("spike", 0)),
-                    "n_flatline": int(counts.get("flatline", 0)),
-                    "n_saturation": int(counts.get("saturation", 0)),
-                    "n_dropout_short": int(counts.get("dropout_short", 0)),
-                    "n_dropout_long": int(counts.get("dropout_long", 0)),
-                    "parquet_path": str(out_file).replace("\\", "/"),
-                }
-            )
-
+    fault_rows = [r for sub in nested for r in sub]
     faults_df = pd.DataFrame(fault_rows)
     faults_df.to_csv(paths["faults_metadata"], index=False)
     return faults_df

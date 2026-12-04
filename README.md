@@ -149,6 +149,21 @@ npx vercel --prod
   ![Predicted vs True](plots/models_pred_vs_true.png)
   ![Feature Importance](plots/models_feature_importance.png)
 
+## Ride Lab Web App (`web/`)
+
+Interactive React + Vite + TypeScript frontend for the Suspension Digital Twin, with Dark and Studio White themes, Zustand state management, typed FastAPI client (`VITE_API_URL`, default `http://127.0.0.1:8000`), and responsive desktop/mobile layout.
+
+```bash
+cd web
+npm install
+npm run dev
+```
+
+Build check:
+```bash
+npm --prefix web run build
+```
+
 ## Coding Rules
 - Python 3.11+, type hints, docstrings on every function
 - All parameters come from YAML files in `configs/`, no hard-coded values

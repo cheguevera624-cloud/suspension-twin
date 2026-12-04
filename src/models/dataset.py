@@ -1,5 +1,7 @@
 """Windowed feature and label dataset builder for comfort prediction."""
 
+from concurrent.futures import ProcessPoolExecutor
+import os
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +42,85 @@ def compute_band_powers(
     return powers
 
 
+def _process_one_window_scenario(
+    args: tuple[str, str, float, float, str, str, Path, Path, float, float, list[list[float]], dict[str, Any], int]
+) -> list[dict[str, Any]]:
+    sid, raw_parquet_path, speed_kmh, sprung_mass_kg, damping_setting, road_class, processed_dir, fused_dir, window_s, stride_s, bands_hz, wk_cfg, min_valid = args
+    raw_df = pd.read_parquet(raw_parquet_path)
+    proc_df = pd.read_parquet(processed_dir / f"{sid}.parquet")
+    fused_df = pd.read_parquet(fused_dir / f"{sid}.parquet")
+
+    t_raw = raw_df["time_s"].to_numpy()
+    fs_raw = 1.0 / float(t_raw[1] - t_raw[0])
+    t_fused = fused_df["time_s"].to_numpy()
+    fs_fused = 1.0 / float(t_fused[1] - t_fused[0])
+
+    duration_s = float(t_raw[-1] + (t_raw[1] - t_raw[0]))
+    starts = np.arange(0.0, duration_s - window_s + 1e-9, stride_s)
+    std_cols = ["std_z_s", "std_z_s_dot", "std_z_u", "std_z_u_dot", "std_z_r"]
+    rows: list[dict[str, Any]] = []
+
+    for w_idx, t_start in enumerate(starts):
+        t_start = float(t_start)
+        t_end = t_start + window_s
+
+        raw_win = raw_df[(raw_df["time_s"] >= t_start) & (raw_df["time_s"] < t_end)]
+        proc_win = proc_df[(proc_df["time_s"] >= t_start) & (proc_df["time_s"] < t_end)]
+        fused_win = fused_df[(fused_df["time_s"] >= t_start) & (fused_df["time_s"] < t_end)]
+
+        if len(raw_win) < min_valid or len(fused_win) < min_valid:
+            continue
+
+        acc_true = raw_win["body_acc_m_s2"].to_numpy()
+        aw_true = weighted_rms(acc_true, fs_raw, wk_cfg, min_valid_samples=min_valid)
+        vdv_true = vdv(acc_true, fs_raw, wk_cfg, min_valid_samples=min_valid)
+
+        acc_fused = fused_win["body_acc_est"].to_numpy()
+        susp_fused = fused_win["suspension_travel_est"].to_numpy()
+
+        aw_fused = weighted_rms(acc_fused, fs_fused, wk_cfg, min_valid_samples=min_valid)
+        vdv_fused = vdv(acc_fused, fs_fused, wk_cfg, min_valid_samples=min_valid)
+        crest_fused = crest_factor(acc_fused, fs_fused, wk_cfg, min_valid_samples=min_valid)
+        band_powers = compute_band_powers(acc_fused, fs_fused, bands_hz)
+
+        susp_rms = float(np.sqrt(np.mean(susp_fused**2)))
+        mean_kf_std = float(np.mean(fused_win[std_cols].to_numpy()))
+        valid_frac = float(proc_win["mask_body_acc"].to_numpy(dtype=bool).mean())
+        nis_vals = fused_win["nis"].to_numpy()
+        nis_valid = fused_win["nis_dof"].to_numpy() > 0
+        mean_nis = float(np.nanmean(nis_vals[nis_valid])) if nis_valid.any() else float("nan")
+        pct_nis_in_b = (
+            float(100.0 * np.mean(fused_win["nis_in_bounds"].to_numpy(dtype=bool)[nis_valid]))
+            if nis_valid.any()
+            else 0.0
+        )
+
+        rows.append(
+            {
+                "scenario_id": sid,
+                "window_idx": w_idx,
+                "t_start_s": t_start,
+                "t_end_s": t_end,
+                "aw_true": aw_true,
+                "vdv_true": vdv_true,
+                "aw_fused": aw_fused,
+                **band_powers,
+                "crest_fused": crest_fused,
+                "vdv_fused": vdv_fused,
+                "susp_travel_rms_fused": susp_rms,
+                "mean_kalman_std": mean_kf_std,
+                "valid_fraction": valid_frac,
+                "mean_nis": mean_nis,
+                "pct_nis_in_bounds": pct_nis_in_b,
+                "speed_kmh": speed_kmh,
+                "sprung_mass_kg": sprung_mass_kg,
+                "damping_setting": damping_setting,
+                "road_class": road_class,
+            }
+        )
+    return rows
+
+
 def build_window_dataset(config_path: Path | str = "configs/models.yaml") -> pd.DataFrame:
     """Build non-overlapping windowed features (fused) and labels (clean ground truth)."""
     cfg = load_models_config(config_path)
@@ -63,82 +144,32 @@ def build_window_dataset(config_path: Path | str = "configs/models.yaml") -> pd.
     models_dir = Path(paths["models_dir"])
     models_dir.mkdir(parents=True, exist_ok=True)
 
-    std_cols = ["std_z_s", "std_z_s_dot", "std_z_u", "std_z_u_dot", "std_z_r"]
-    rows: list[dict[str, Any]] = []
+    tasks = [
+        (
+            str(row.scenario_id),
+            str(row.raw_parquet_path),
+            float(row.speed_kmh),
+            float(row.sprung_mass_kg),
+            str(row.damping_setting),
+            str(row.road_class),
+            processed_dir,
+            fused_dir,
+            window_s,
+            stride_s,
+            bands_hz,
+            wk_cfg,
+            min_valid,
+        )
+        for row in meta.itertuples(index=False)
+    ]
+    if len(tasks) <= 8:
+        nested = [_process_one_window_scenario(t) for t in tasks]
+    else:
+        max_workers = min(os.cpu_count() or 4, 12)
+        with ProcessPoolExecutor(max_workers=max_workers) as pool:
+            nested = list(pool.map(_process_one_window_scenario, tasks, chunksize=8))
 
-    for row in meta.itertuples(index=False):
-        sid = str(row.scenario_id)
-        raw_df = pd.read_parquet(row.raw_parquet_path)
-        proc_df = pd.read_parquet(processed_dir / f"{sid}.parquet")
-        fused_df = pd.read_parquet(fused_dir / f"{sid}.parquet")
-
-        t_raw = raw_df["time_s"].to_numpy()
-        fs_raw = 1.0 / float(t_raw[1] - t_raw[0])
-        t_fused = fused_df["time_s"].to_numpy()
-        fs_fused = 1.0 / float(t_fused[1] - t_fused[0])
-
-        duration_s = float(t_raw[-1] + (t_raw[1] - t_raw[0]))
-        starts = np.arange(0.0, duration_s - window_s + 1e-9, stride_s)
-
-        for w_idx, t_start in enumerate(starts):
-            t_start = float(t_start)
-            t_end = t_start + window_s
-
-            raw_win = raw_df[(raw_df["time_s"] >= t_start) & (raw_df["time_s"] < t_end)]
-            proc_win = proc_df[(proc_df["time_s"] >= t_start) & (proc_df["time_s"] < t_end)]
-            fused_win = fused_df[(fused_df["time_s"] >= t_start) & (fused_df["time_s"] < t_end)]
-
-            if len(raw_win) < min_valid or len(fused_win) < min_valid:
-                continue
-
-            acc_true = raw_win["body_acc_m_s2"].to_numpy()
-            aw_true = weighted_rms(acc_true, fs_raw, wk_cfg, min_valid_samples=min_valid)
-            vdv_true = vdv(acc_true, fs_raw, wk_cfg, min_valid_samples=min_valid)
-
-            acc_fused = fused_win["body_acc_est"].to_numpy()
-            susp_fused = fused_win["suspension_travel_est"].to_numpy()
-
-            aw_fused = weighted_rms(acc_fused, fs_fused, wk_cfg, min_valid_samples=min_valid)
-            vdv_fused = vdv(acc_fused, fs_fused, wk_cfg, min_valid_samples=min_valid)
-            crest_fused = crest_factor(acc_fused, fs_fused, wk_cfg, min_valid_samples=min_valid)
-            band_powers = compute_band_powers(acc_fused, fs_fused, bands_hz)
-
-            susp_rms = float(np.sqrt(np.mean(susp_fused**2)))
-            mean_kf_std = float(np.mean(fused_win[std_cols].to_numpy()))
-            valid_frac = float(proc_win["mask_body_acc"].to_numpy(dtype=bool).mean())
-            nis_vals = fused_win["nis"].to_numpy()
-            nis_valid = fused_win["nis_dof"].to_numpy() > 0
-            mean_nis = float(np.nanmean(nis_vals[nis_valid])) if nis_valid.any() else float("nan")
-            pct_nis_in_b = (
-                float(100.0 * np.mean(fused_win["nis_in_bounds"].to_numpy(dtype=bool)[nis_valid]))
-                if nis_valid.any()
-                else 0.0
-            )
-
-            rows.append(
-                {
-                    "scenario_id": sid,
-                    "window_idx": w_idx,
-                    "t_start_s": t_start,
-                    "t_end_s": t_end,
-                    "aw_true": aw_true,
-                    "vdv_true": vdv_true,
-                    "aw_fused": aw_fused,
-                    **band_powers,
-                    "crest_fused": crest_fused,
-                    "vdv_fused": vdv_fused,
-                    "susp_travel_rms_fused": susp_rms,
-                    "mean_kalman_std": mean_kf_std,
-                    "valid_fraction": valid_frac,
-                    "mean_nis": mean_nis,
-                    "pct_nis_in_bounds": pct_nis_in_b,
-                    "speed_kmh": float(row.speed_kmh),
-                    "sprung_mass_kg": float(row.sprung_mass_kg),
-                    "damping_setting": str(row.damping_setting),
-                    "road_class": str(row.road_class),
-                }
-            )
-
+    rows = [r for sub in nested for r in sub]
     dataset_df = pd.DataFrame(rows)
     dataset_df.to_parquet(paths["dataset_path"], index=False)
     return dataset_df

@@ -1,5 +1,7 @@
 """Dropout handling, anomaly detection, and Butterworth filtering pipeline."""
 
+from concurrent.futures import ProcessPoolExecutor
+import os
 from pathlib import Path
 from typing import Any
 
@@ -304,6 +306,39 @@ def process_scenario(
     return cleaned_df, delays
 
 
+def _clean_one_scenario(
+    args: tuple[str, str, dict[str, Any], int, list[str], Path, Path]
+) -> dict[str, Any]:
+    scenario_id, raw_path, cfg, seed, sensor_names, measured_dir, processed_dir = args
+    raw_df = pd.read_parquet(raw_path)
+    t_raw = raw_df["time_s"].to_numpy()
+    duration_s = float(t_raw[-1] + (t_raw[1] - t_raw[0]))
+
+    sensor_dfs = {
+        name: pd.read_parquet(measured_dir / f"{scenario_id}_{name}.parquet")
+        for name in sensor_names
+    }
+    cleaned_df, delays = process_scenario(
+        sensor_dfs=sensor_dfs,
+        cfg=cfg,
+        duration_s=duration_s,
+        seed=seed,
+        reference_df=raw_df,
+    )
+
+    out_file = processed_dir / f"{scenario_id}.parquet"
+    cleaned_df.to_parquet(out_file, index=False)
+
+    row_meta: dict[str, Any] = {
+        "scenario_id": scenario_id,
+        "n_samples": len(cleaned_df),
+        "parquet_path": str(out_file).replace("\\", "/"),
+    }
+    for name, d_ms in delays.items():
+        row_meta[f"est_delay_ms_{name}"] = d_ms
+    return row_meta
+
+
 def run_pipeline(config_path: Path | str = "configs/sensors.yaml") -> pd.DataFrame:
     """Process all measured scenarios into synchronized, cleaned parquet files."""
     cfg = load_sensor_config(config_path)
@@ -316,37 +351,24 @@ def run_pipeline(config_path: Path | str = "configs/sensors.yaml") -> pd.DataFra
     processed_dir.mkdir(parents=True, exist_ok=True)
 
     sensor_names = list(cfg["sensors"].keys())
-    proc_rows: list[dict[str, Any]] = []
-
-    for idx, row in enumerate(raw_meta.itertuples(index=False)):
-        scenario_id = str(row.scenario_id)
-        raw_df = pd.read_parquet(row.parquet_path)
-        t_raw = raw_df["time_s"].to_numpy()
-        duration_s = float(t_raw[-1] + (t_raw[1] - t_raw[0]))
-
-        sensor_dfs = {
-            name: pd.read_parquet(measured_dir / f"{scenario_id}_{name}.parquet")
-            for name in sensor_names
-        }
-        cleaned_df, delays = process_scenario(
-            sensor_dfs=sensor_dfs,
-            cfg=cfg,
-            duration_s=duration_s,
-            seed=base_seed + idx,
-            reference_df=raw_df,
+    tasks = [
+        (
+            str(row.scenario_id),
+            str(row.parquet_path),
+            cfg,
+            base_seed + idx,
+            sensor_names,
+            measured_dir,
+            processed_dir,
         )
-
-        out_file = processed_dir / f"{scenario_id}.parquet"
-        cleaned_df.to_parquet(out_file, index=False)
-
-        row_meta: dict[str, Any] = {
-            "scenario_id": scenario_id,
-            "n_samples": len(cleaned_df),
-            "parquet_path": str(out_file).replace("\\", "/"),
-        }
-        for name, d_ms in delays.items():
-            row_meta[f"est_delay_ms_{name}"] = d_ms
-        proc_rows.append(row_meta)
+        for idx, row in enumerate(raw_meta.itertuples(index=False))
+    ]
+    if len(tasks) <= 8:
+        proc_rows = [_clean_one_scenario(t) for t in tasks]
+    else:
+        max_workers = min(os.cpu_count() or 4, 12)
+        with ProcessPoolExecutor(max_workers=max_workers) as pool:
+            proc_rows = list(pool.map(_clean_one_scenario, tasks, chunksize=8))
 
     proc_meta = pd.DataFrame(proc_rows)
     proc_meta.to_csv(paths["processed_metadata"], index=False)

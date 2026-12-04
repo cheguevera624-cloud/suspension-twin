@@ -2,7 +2,7 @@ seed: 42
 
 simulation:
   sample_rate_hz: 1000
-  duration_s: 10.0
+  duration_s: 30.0
   solver:
     method: "RK45"
     rtol: 1.0e-6
@@ -24,22 +24,22 @@ road:
 vehicle:
   sprung_mass_kg:
     nominal: 300.0
-    min: 250.0
-    max: 400.0
+    min: 220.0
+    max: 450.0
   unsprung_mass_kg: 40.0
   suspension_stiffness_n_m: 22000.0
   tire_stiffness_n_m: 200000.0
   tire_damping_n_s_m: 100.0
   damping_settings:
-    soft: 1000.0
+    soft: 800.0
     medium: 1800.0
-    firm: 2800.0
+    firm: 3200.0
 
 scenarios:
-  num_scenarios: 256
+  num_scenarios: 1024
   speed_kmh:
-    min: 20.0
-    max: 100.0
+    min: 15.0
+    max: 130.0
   road_classes:
     - "A"
     - "B"

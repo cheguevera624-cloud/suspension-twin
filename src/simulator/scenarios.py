@@ -1,5 +1,7 @@
 """Sobol scenario generation and batch quarter-car simulation runner."""
 
+from concurrent.futures import ProcessPoolExecutor
+import os
 from pathlib import Path
 from typing import Any
 
@@ -79,6 +81,34 @@ def generate_scenario_table(cfg: dict[str, Any]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def _run_single_scenario(
+    args: tuple[str, str, float, float, str, int, np.ndarray, dict[str, Any], dict[str, Any], dict[str, Any], Path]
+) -> str:
+    sid, road_class, speed_kmh, sprung_mass_kg, damping_setting, seed, t_eval, road_cfg, veh_cfg, solver_cfg, out_path = args
+    z_r, z_r_dot = generate_iso8608_profile(
+        t=t_eval,
+        road_class=road_class,
+        speed_kmh=speed_kmh,
+        road_cfg=road_cfg,
+        seed=seed,
+    )
+    params = build_quarter_car_params(
+        vehicle_cfg=veh_cfg,
+        sprung_mass_kg=sprung_mass_kg,
+        damping_setting=damping_setting,
+    )
+    df = simulate_quarter_car(
+        t_eval=t_eval,
+        z_r=z_r,
+        z_r_dot=z_r_dot,
+        params=params,
+        solver_cfg=solver_cfg,
+    )
+    file_path = out_path / f"{sid}.parquet"
+    df.to_parquet(file_path, index=False)
+    return str(file_path).replace("\\", "/")
+
+
 def run_scenarios(
     config_path: Path | str = "configs/scenarios.yaml",
     output_dir: Path | str | None = None,
@@ -111,31 +141,29 @@ def run_scenarios(
     t_eval = np.arange(0.0, duration_s, 1.0 / sample_rate_hz)
 
     scenarios_df = generate_scenario_table(cfg)
-    parquet_files: list[str] = []
+    tasks = [
+        (
+            str(row.scenario_id),
+            str(row.road_class),
+            float(row.speed_kmh),
+            float(row.sprung_mass_kg),
+            str(row.damping_setting),
+            int(row.seed),
+            t_eval,
+            road_cfg,
+            veh_cfg,
+            sim_cfg["solver"],
+            out_path,
+        )
+        for row in scenarios_df.itertuples(index=False)
+    ]
 
-    for row in scenarios_df.itertuples(index=False):
-        z_r, z_r_dot = generate_iso8608_profile(
-            t=t_eval,
-            road_class=str(row.road_class),
-            speed_kmh=float(row.speed_kmh),
-            road_cfg=road_cfg,
-            seed=int(row.seed),
-        )
-        params = build_quarter_car_params(
-            vehicle_cfg=veh_cfg,
-            sprung_mass_kg=float(row.sprung_mass_kg),
-            damping_setting=str(row.damping_setting),
-        )
-        df = simulate_quarter_car(
-            t_eval=t_eval,
-            z_r=z_r,
-            z_r_dot=z_r_dot,
-            params=params,
-            solver_cfg=sim_cfg["solver"],
-        )
-        file_path = out_path / f"{row.scenario_id}.parquet"
-        df.to_parquet(file_path, index=False)
-        parquet_files.append(str(file_path).replace("\\", "/"))
+    if len(tasks) <= 8:
+        parquet_files = [_run_single_scenario(t) for t in tasks]
+    else:
+        max_workers = min(os.cpu_count() or 4, 12)
+        with ProcessPoolExecutor(max_workers=max_workers) as pool:
+            parquet_files = list(pool.map(_run_single_scenario, tasks, chunksize=8))
 
     metadata_df = scenarios_df.copy()
     metadata_df["parquet_path"] = parquet_files

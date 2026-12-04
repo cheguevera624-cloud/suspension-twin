@@ -9,10 +9,15 @@ import numpy as np
 import pandas as pd
 from sklearn.model_selection import GroupKFold, GroupShuffleSplit
 
+import yaml
+
+from src.comfort.iso2631 import load_comfort_config
+from src.models.calibrate_twin import calibrate_nominal_twin_params
 from src.models.comfort_model import compute_regression_metrics
 from src.models.dataset import load_models_config
 from src.models.ood import fit_ood_gate, score_ood_gate
 from src.models.recommender import recommend_damping_for_scenarios
+from src.models.tuner import tune_lightgbm_optuna
 from src.models.uncertainty import (
     encode_tabular_for_cnn,
     extract_window_tensors,
@@ -30,13 +35,14 @@ def _evaluate_split_with_uncertainty(
     X_sig_test: np.ndarray,
     cfg: dict[str, Any],
     seed: int,
+    lgbm_params_override: dict[str, Any] | None = None,
 ) -> tuple[pd.DataFrame, float]:
     """Fit heteroscedastic LGBM, 1D-CNN ensemble, split conformal, and OOD gate on one split."""
     unc_cfg = cfg["uncertainty"]
     cnn_cfg = unc_cfg["cnn_ensemble"]
     num_cols = [*cfg["features"]["numeric_columns"], "aw_twin"]
     cat_cols = list(cfg["features"]["categorical_columns"])
-    lgbm_params = dict(cfg["lightgbm"])
+    lgbm_params = dict(cfg["lightgbm"]) if lgbm_params_override is None else dict(lgbm_params_override)
     min_sigma = float(unc_cfg["min_sigma"])
     alpha = float(unc_cfg["conformal_alpha"])
 
@@ -153,18 +159,50 @@ def run_phase6(config_path: Path | str = "configs/models.yaml") -> dict[str, Any
         expected_seq_len=int(cnn_cfg["expected_seq_len"]),
     )
 
-    # 1. GroupKFold CV
+    # 1. GroupKFold CV (with Optuna tuning & twin calibration on training scenarios only)
     gkf = GroupKFold(n_splits=int(cfg["cv"]["n_splits"]))
+    splits = list(gkf.split(df, df["aw_true"], groups=df["scenario_id"]))
+
+    first_tr_df = df.iloc[splits[0][0]]
+    num_cols = [*cfg["features"]["numeric_columns"], "aw_twin"]
+    cat_cols = list(cfg["features"]["categorical_columns"])
+    tuned_lgbm_params = tune_lightgbm_optuna(
+        first_tr_df,
+        num_cols,
+        cat_cols,
+        target_col="residual_target",
+        n_trials=int(cfg.get("optuna", {}).get("n_trials", 15)),
+        seed=base_seed,
+    )
+
+    with Path(paths["scenarios_config"]).open("r", encoding="utf-8") as f:
+        scenarios_cfg = yaml.safe_load(f)
+    comfort_cfg = load_comfort_config(paths["comfort_config"])
+    comfort_df = pd.read_parquet(paths["comfort_table"])
+    calibrated_twin = calibrate_nominal_twin_params(
+        train_scenario_ids=set(first_tr_df["scenario_id"].unique()),
+        comfort_df=comfort_df,
+        fused_dir=paths["fused_dir"],
+        scenarios_cfg=scenarios_cfg,
+        wk_cfg=comfort_cfg["wk_filter"],
+        n_calib_scenarios=int(cfg.get("calibration", {}).get("n_calib_scenarios", 20)),
+        seed=base_seed,
+    )
+
     cv_parts: list[pd.DataFrame] = []
     q_folds: list[float] = []
-    for fold_idx, (tr_i, te_i) in enumerate(
-        gkf.split(df, df["aw_true"], groups=df["scenario_id"])
-    ):
+    for fold_idx, (tr_i, te_i) in enumerate(splits):
         tr_df = df.iloc[tr_i]
         te_df = df.iloc[te_i]
         assert set(tr_df["scenario_id"]).isdisjoint(set(te_df["scenario_id"]))
         part_df, q_f = _evaluate_split_with_uncertainty(
-            tr_df, te_df, X_sig_all[tr_i], X_sig_all[te_i], cfg, seed=base_seed + fold_idx * 10
+            tr_df,
+            te_df,
+            X_sig_all[tr_i],
+            X_sig_all[te_i],
+            cfg,
+            seed=base_seed + fold_idx * 10,
+            lgbm_params_override=tuned_lgbm_params,
         )
         part_df["fold"] = fold_idx
         cv_parts.append(part_df)
@@ -189,6 +227,7 @@ def run_phase6(config_path: Path | str = "configs/models.yaml") -> dict[str, Any
         X_sig_all[te_idx],
         cfg,
         seed=base_seed + 99,
+        lgbm_params_override=tuned_lgbm_params,
     )
 
     oof_unc_df.to_parquet(p6_paths["oof_uncertainty_path"], index=False)
@@ -242,6 +281,8 @@ def run_phase6(config_path: Path | str = "configs/models.yaml") -> dict[str, Any
     mlflow.set_tracking_uri(str(cfg["mlflow"]["tracking_uri"]))
     mlflow.set_experiment(str(cfg["mlflow"]["experiment_name"]))
     with mlflow.start_run(run_name="phase6_uncertainty_ood_recommender"):
+        mlflow.log_params({f"tuned_{k}": v for k, v in tuned_lgbm_params.items()})
+        mlflow.log_params({f"calib_twin_{k}": round(v, 3) for k, v in calibrated_twin.items()})
         for r in summary_rows:
             sp = r["split"]
             for k, v in r.items():

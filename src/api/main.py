@@ -124,6 +124,19 @@ def _predict_row(row_df: pd.DataFrame, art: dict[str, Any]) -> dict[str, Any]:
     maha_dist = float(ood_df["maha_dist"].iloc[0])
     iso_cls = comfort_class(aw_pred, art["comfort_cfg"]["comfort_thresholds_m_s2"])
 
+    mean_pipe = bundle["mean_pipe"]
+    prep = mean_pipe.named_steps["prep"]
+    lgbm_model = mean_pipe.named_steps["model"]
+    feat_cols = list(bundle["num_cols"]) + list(bundle["cat_cols"])
+    X_t = prep.transform(row_df[feat_cols])
+    feat_names = list(prep.get_feature_names_out())
+    contribs = lgbm_model.predict(X_t, pred_contrib=True)[0]
+    shap_top = sorted(
+        [{"feature": str(n), "value": float(v)} for n, v in zip(feat_names, contribs[:-1])],
+        key=lambda d: abs(d["value"]),
+        reverse=True,
+    )[:6]
+
     return {
         "aw_pred": aw_pred,
         "ci_lower": ci_lower,
@@ -132,6 +145,8 @@ def _predict_row(row_df: pd.DataFrame, art: dict[str, Any]) -> dict[str, Any]:
         "supported": supported,
         "maha_dist": maha_dist,
         "comfort_class": iso_cls,
+        "shap_base_value": float(contribs[-1]),
+        "shap_top": shap_top,
     }
 
 
