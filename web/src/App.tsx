@@ -1,25 +1,49 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Canvas } from "@react-three/fiber";
-import QuarterCarScene from "./components/QuarterCarScene.jsx";
+import QuarterCarScene, { type PlaybackSeries } from "./components/QuarterCarScene";
 import SyncedCharts from "./components/SyncedCharts.jsx";
 import ComfortGauge from "./components/ComfortGauge.jsx";
 import ValidationTab from "./components/ValidationTab.jsx";
-import { SIM_CONFIG } from "./sim/config.ts";
-import { generateIso8608Profile } from "./sim/road.ts";
-import { buildQuarterCarParams, simulateQuarterCarRK4 } from "./sim/quarterCar.ts";
-import { comfortClass, weightedRms } from "./sim/iso2631.ts";
+import { SIM_CONFIG, type DampingSetting, type RoadClass } from "./sim/config";
+import { generateIso8608Profile } from "./sim/road";
+import { buildQuarterCarParams, simulateQuarterCarRK4, type QuarterCarResult } from "./sim/quarterCar";
+import { comfortClass, weightedRms } from "./sim/iso2631";
 
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
+const API_BASE: string = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
 
-function downsampleTo100Hz(simResult) {
+interface ScenarioMeta {
+  scenario_id: string;
+  road_class: RoadClass;
+  speed_kmh: number;
+  sprung_mass_kg: number;
+  damping_setting: DampingSetting;
+  aw_true: number;
+  supported: boolean;
+}
+
+interface PredictionResult {
+  aw_pred: number;
+  ci_lower: number;
+  ci_upper: number;
+  supported: boolean;
+  comfort_class: string;
+}
+
+interface RecommendationResult {
+  recommended_damping: DampingSetting;
+  supported: boolean;
+  options: Array<PredictionResult & { damping_setting: DampingSetting }>;
+}
+
+function downsampleTo100Hz(simResult: QuarterCarResult): PlaybackSeries {
   const step = 10;
   const nOut = Math.floor(simResult.timeS.length / step);
-  const time_s = new Array(nOut);
-  const fused_body_acc = new Array(nOut);
-  const fused_suspension_travel = new Array(nOut);
-  const fused_body_disp = new Array(nOut);
-  const fused_wheel_disp = new Array(nOut);
-  const fused_road_elevation = new Array(nOut);
+  const time_s = new Array<number>(nOut);
+  const fused_body_acc = new Array<number>(nOut);
+  const fused_suspension_travel = new Array<number>(nOut);
+  const fused_body_disp = new Array<number>(nOut);
+  const fused_wheel_disp = new Array<number>(nOut);
+  const fused_road_elevation = new Array<number>(nOut);
 
   for (let i = 0; i < nOut; i++) {
     const k = i * step;
@@ -41,26 +65,25 @@ function downsampleTo100Hz(simResult) {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState("twin"); // "twin" | "validation"
-  const [mode, setMode] = useState("api"); // "live" | "api"
-  const [scenarios, setScenarios] = useState([]);
-  const [selectedId, setSelectedId] = useState("scenario_0000");
-  const [apiPlayback, setApiPlayback] = useState(null);
-  const [isPlaying, setIsPlaying] = useState(true);
-  const [exaggeration, setExaggeration] = useState(10);
-  const [currentIdx, setCurrentIdx] = useState(0);
-  const [error, setError] = useState("");
-  const timeIndexRef = useRef(0);
+  const [activeTab, setActiveTab] = useState<"twin" | "validation">("twin");
+  const [mode, setMode] = useState<"api" | "live">("api");
+  const [scenarios, setScenarios] = useState<ScenarioMeta[]>([]);
+  const [selectedId, setSelectedId] = useState<string>("scenario_0000");
+  const [apiPlayback, setApiPlayback] = useState<PlaybackSeries | null>(null);
+  const [isPlaying, setIsPlaying] = useState<boolean>(true);
+  const [playbackSpeed, setPlaybackSpeed] = useState<number>(1.0);
+  const [exaggeration, setExaggeration] = useState<number>(10);
+  const [currentIdx, setCurrentIdx] = useState<number>(0);
+  const [error, setError] = useState<string>("");
+  const timeIndexRef = useRef<number>(0);
 
-  // Live TS simulation parameters
-  const [roadClass, setRoadClass] = useState("C");
-  const [speedKmh, setSpeedKmh] = useState(60);
-  const [sprungMassKg, setSprungMassKg] = useState(300);
-  const [dampingSetting, setDampingSetting] = useState("medium");
+  const [roadClass, setRoadClass] = useState<RoadClass>("C");
+  const [speedKmh, setSpeedKmh] = useState<number>(60);
+  const [sprungMassKg, setSprungMassKg] = useState<number>(300);
+  const [dampingSetting, setDampingSetting] = useState<DampingSetting>("medium");
 
-  // Conformal prediction & recommender from FastAPI
-  const [prediction, setPrediction] = useState(null);
-  const [recommendation, setRecommendation] = useState(null);
+  const [prediction, setPrediction] = useState<PredictionResult | null>(null);
+  const [recommendation, setRecommendation] = useState<RecommendationResult | null>(null);
 
   useEffect(() => {
     fetch(`${API_BASE}/scenarios`)
@@ -68,14 +91,14 @@ export default function App() {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();
       })
-      .then((data) => {
+      .then((data: ScenarioMeta[]) => {
         setScenarios(data);
         if (data.length > 0 && !data.some((s) => s.scenario_id === selectedId)) {
           setSelectedId(data[0].scenario_id);
         }
         setError("");
       })
-      .catch((err) => {
+      .catch((err: Error) => {
         if (mode === "api") {
           setError(`Could not load scenarios from ${API_BASE}: ${err.message}`);
         }
@@ -89,22 +112,23 @@ export default function App() {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();
       })
-      .then((data) => {
+      .then((data: PlaybackSeries) => {
         setApiPlayback(data);
         timeIndexRef.current = 0;
         setCurrentIdx(0);
         setError("");
       })
-      .catch((err) => {
+      .catch((err: Error) => {
         setError(`Could not load playback for ${selectedId}: ${err.message}`);
       });
   }, [mode, selectedId]);
 
   const activeScenario = scenarios.find((s) => s.scenario_id === selectedId);
-  const queryRoad = mode === "live" ? roadClass : activeScenario?.road_class ?? "C";
-  const querySpeed = mode === "live" ? speedKmh : activeScenario?.speed_kmh ?? 60;
-  const queryMass = mode === "live" ? sprungMassKg : activeScenario?.sprung_mass_kg ?? 300;
-  const queryDamping = mode === "live" ? dampingSetting : activeScenario?.damping_setting ?? "medium";
+  const queryRoad: RoadClass = mode === "live" ? roadClass : activeScenario?.road_class ?? "C";
+  const querySpeed: number = mode === "live" ? speedKmh : activeScenario?.speed_kmh ?? 60;
+  const queryMass: number = mode === "live" ? sprungMassKg : activeScenario?.sprung_mass_kg ?? 300;
+  const queryDamping: DampingSetting =
+    mode === "live" ? dampingSetting : activeScenario?.damping_setting ?? "medium";
 
   useEffect(() => {
     fetch(`${API_BASE}/predict`, {
@@ -118,7 +142,7 @@ export default function App() {
       }),
     })
       .then((r) => (r.ok ? r.json() : null))
-      .then((d) => d && setPrediction(d))
+      .then((d: PredictionResult | null) => d && setPrediction(d))
       .catch(() => {});
 
     fetch(`${API_BASE}/recommend`, {
@@ -131,7 +155,7 @@ export default function App() {
       }),
     })
       .then((r) => (r.ok ? r.json() : null))
-      .then((d) => d && setRecommendation(d))
+      .then((d: RecommendationResult | null) => d && setRecommendation(d))
       .catch(() => {});
   }, [queryRoad, querySpeed, queryMass, queryDamping]);
 
@@ -157,10 +181,9 @@ export default function App() {
   const totalSamples = playback?.time_s?.length || 500;
   const idx = Math.min(Math.floor(currentIdx), totalSamples - 1);
   const curTime = playback?.time_s?.[idx] ?? 0;
-
   const isSupported = prediction ? prediction.supported : activeScenario?.supported ?? true;
 
-  const handleScrub = (e) => {
+  const handleScrub = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = Number(e.target.value);
     timeIndexRef.current = val;
     setCurrentIdx(val);
@@ -198,7 +221,7 @@ export default function App() {
               <select
                 value={mode}
                 onChange={(e) => {
-                  setMode(e.target.value);
+                  setMode(e.target.value as "api" | "live");
                   setError("");
                 }}
               >
@@ -215,8 +238,8 @@ export default function App() {
                   <span>Road Class (ISO 8608)</span>
                   <span>Class {roadClass}</span>
                 </div>
-                <select value={roadClass} onChange={(e) => setRoadClass(e.target.value)}>
-                  {["A", "B", "C", "D", "E"].map((rc) => (
+                <select value={roadClass} onChange={(e) => setRoadClass(e.target.value as RoadClass)}>
+                  {(["A", "B", "C", "D", "E"] as RoadClass[]).map((rc) => (
                     <option key={rc} value={rc}>
                       Class {rc}
                     </option>
@@ -253,7 +276,10 @@ export default function App() {
                   <span>Damping Preset</span>
                   <span>{dampingSetting}</span>
                 </div>
-                <select value={dampingSetting} onChange={(e) => setDampingSetting(e.target.value)}>
+                <select
+                  value={dampingSetting}
+                  onChange={(e) => setDampingSetting(e.target.value as DampingSetting)}
+                >
                   <option value="soft">soft (1000 Ns/m)</option>
                   <option value="medium">medium (1800 Ns/m)</option>
                   <option value="firm">firm (2800 Ns/m)</option>
@@ -326,13 +352,26 @@ export default function App() {
               />
 
               <div className="label">
+                <span>Playback Speed</span>
+                <span>{playbackSpeed.toFixed(2)}x</span>
+              </div>
+              <input
+                type="range"
+                min={0.25}
+                max={2.0}
+                step={0.25}
+                value={playbackSpeed}
+                onChange={(e) => setPlaybackSpeed(Number(e.target.value))}
+              />
+
+              <div className="label">
                 <span>Visual Exaggeration</span>
                 <span>{exaggeration}x</span>
               </div>
               <input
                 type="range"
                 min={1}
-                max={30}
+                max={50}
                 step={1}
                 value={exaggeration}
                 onChange={(e) => setExaggeration(Number(e.target.value))}
@@ -357,6 +396,7 @@ export default function App() {
                 playback={playback}
                 timeIndexRef={timeIndexRef}
                 isPlaying={isPlaying}
+                playbackSpeed={playbackSpeed}
                 exaggeration={exaggeration}
                 speedKmh={querySpeed}
                 onTimeTick={(val) => setCurrentIdx(val)}
@@ -364,7 +404,9 @@ export default function App() {
             </Canvas>
             <div className="hud-overlay">
               Drag to orbit • Scroll to zoom •{" "}
-              {mode === "live" ? `Live TS (Class ${roadClass}, ${speedKmh} km/h)` : selectedId}
+              {mode === "live"
+                ? `Live TS (Class ${roadClass}, ${speedKmh} km/h, aw=${liveSim.aw.toFixed(2)} m/s²)`
+                : selectedId}
             </div>
           </div>
           <SyncedCharts playback={playback} currentIdx={idx} />

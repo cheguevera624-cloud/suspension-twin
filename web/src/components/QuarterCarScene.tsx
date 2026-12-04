@@ -3,8 +3,30 @@ import { useFrame } from "@react-three/fiber";
 import { OrbitControls, Grid } from "@react-three/drei";
 import * as THREE from "three";
 
-function createSpringGeometry(turns = 7, radius = 0.09, tubeRadius = 0.016) {
-  const points = [];
+export interface PlaybackSeries {
+  time_s: number[];
+  fused_body_disp?: (number | null)[];
+  fused_wheel_disp?: (number | null)[];
+  fused_road_elevation?: (number | null)[];
+  fused_body_acc?: (number | null)[];
+  fused_suspension_travel?: (number | null)[];
+  raw_body_acc?: (number | null)[];
+  raw_suspension_travel?: (number | null)[];
+  twin_body_acc?: (number | null)[];
+}
+
+interface QuarterCarSceneProps {
+  playback: PlaybackSeries | null;
+  timeIndexRef: React.MutableRefObject<number>;
+  isPlaying: boolean;
+  playbackSpeed: number;
+  exaggeration: number;
+  speedKmh: number;
+  onTimeTick: (idx: number) => void;
+}
+
+function createSpringGeometry(turns = 7, radius = 0.09, tubeRadius = 0.016): THREE.TubeGeometry {
+  const points: THREE.Vector3[] = [];
   const totalPoints = turns * 20;
   for (let i = 0; i <= totalPoints; i++) {
     const u = i / totalPoints;
@@ -19,21 +41,21 @@ export default function QuarterCarScene({
   playback,
   timeIndexRef,
   isPlaying,
+  playbackSpeed,
   exaggeration,
   speedKmh,
   onTimeTick,
-}) {
-  const bodyRef = useRef();
-  const wheelGroupRef = useRef();
-  const wheelSpinRef = useRef();
-  const springRef = useRef();
-  const damperRodRef = useRef();
-  const damperCylRef = useRef();
-  const roadGeoRef = useRef();
+}: QuarterCarSceneProps) {
+  const bodyRef = useRef<THREE.Group>(null);
+  const wheelGroupRef = useRef<THREE.Group>(null);
+  const wheelSpinRef = useRef<THREE.Group>(null);
+  const springRef = useRef<THREE.Mesh>(null);
+  const damperRodRef = useRef<THREE.Mesh>(null);
+  const damperCylRef = useRef<THREE.Mesh>(null);
+  const roadGeoRef = useRef<THREE.PlaneGeometry>(null);
 
   const springGeo = useMemo(() => createSpringGeometry(7, 0.09, 0.016), []);
   const roadSegments = 120;
-
   const yWheel0 = 0.35;
   const yBody0 = 1.45;
 
@@ -41,9 +63,10 @@ export default function QuarterCarScene({
     if (!playback || !playback.time_s?.length) return;
     const n = playback.time_s.length;
     const dt = 0.01; // 100 Hz playback
+    const effDelta = delta * playbackSpeed;
 
     if (isPlaying) {
-      timeIndexRef.current = (timeIndexRef.current + delta / dt) % n;
+      timeIndexRef.current = (timeIndexRef.current + effDelta / dt) % n;
       onTimeTick(timeIndexRef.current);
     }
 
@@ -52,7 +75,7 @@ export default function QuarterCarScene({
     const i1 = (i0 + 1) % n;
     const frac = idxFloat - Math.floor(idxFloat);
 
-    const interp = (arr) => {
+    const interp = (arr?: (number | null)[]) => {
       if (!arr) return 0;
       const a = arr[i0] ?? 0;
       const b = arr[i1] ?? a;
@@ -61,7 +84,6 @@ export default function QuarterCarScene({
 
     const zs = interp(playback.fused_body_disp) * exaggeration;
     const zu = interp(playback.fused_wheel_disp) * exaggeration;
-
     const wheelY = yWheel0 + zu;
     const bodyY = yBody0 + zs;
 
@@ -70,13 +92,12 @@ export default function QuarterCarScene({
     }
     if (wheelSpinRef.current && isPlaying) {
       const speedMs = (speedKmh || 50) / 3.6;
-      wheelSpinRef.current.rotation.z -= (speedMs / yWheel0) * delta;
+      wheelSpinRef.current.rotation.z -= (speedMs / yWheel0) * effDelta;
     }
     if (bodyRef.current) {
       bodyRef.current.position.y = bodyY;
     }
 
-    // Spring stretches between wheel top mount and body bottom mount
     const mountBottom = wheelY + 0.18;
     const mountTop = bodyY - 0.18;
     const span = Math.max(0.15, mountTop - mountBottom);
@@ -85,8 +106,6 @@ export default function QuarterCarScene({
       springRef.current.position.y = mountBottom;
       springRef.current.scale.y = span;
     }
-
-    // Damper cylinder on wheel, piston rod on body
     if (damperCylRef.current) {
       damperCylRef.current.position.y = mountBottom + 0.22;
     }
@@ -94,14 +113,13 @@ export default function QuarterCarScene({
       damperRodRef.current.position.y = mountTop - 0.22;
     }
 
-    // Update scrolling 3D road ribbon heights
     if (roadGeoRef.current && playback.fused_road_elevation) {
       const posAttr = roadGeoRef.current.attributes.position;
       const roadArr = playback.fused_road_elevation;
       const speedMs = (speedKmh || 50) / 3.6;
       for (let v = 0; v < posAttr.count; v++) {
         const x = posAttr.getX(v);
-        const sampleOffset = (x / Math.max(speedMs, 1.0)) / dt;
+        const sampleOffset = x / Math.max(speedMs, 1.0) / dt;
         const rIdx = Math.max(0, Math.min(n - 1, Math.round(idxFloat + sampleOffset)));
         const zr = (roadArr[rIdx] ?? 0) * exaggeration;
         posAttr.setZ(v, zr);
@@ -156,13 +174,11 @@ export default function QuarterCarScene({
             <cylinderGeometry args={[0.2, 0.2, 0.29, 20]} />
             <meshStandardMaterial color="#94a3b8" metalness={0.85} roughness={0.2} />
           </mesh>
-          {/* Spoke marker to show wheel rotation */}
           <mesh position={[0, 0.12, 0.15]}>
             <boxGeometry args={[0.04, 0.16, 0.02]} />
             <meshStandardMaterial color="#38bdf8" />
           </mesh>
         </group>
-        {/* Suspension lower mount */}
         <mesh position={[0, 0.16, 0]}>
           <boxGeometry args={[0.56, 0.06, 0.16]} />
           <meshStandardMaterial color="#64748b" metalness={0.6} roughness={0.35} />
