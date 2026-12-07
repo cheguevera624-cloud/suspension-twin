@@ -18,6 +18,7 @@ export interface XRayHypercarProps {
   selectedDamping: DampingPreset;
   xrayMode: boolean;
   showRawGhost: boolean;
+  showForceArrows?: boolean;
   playing: boolean;
   quality?: QualityLevel;
   exaggeration?: number;
@@ -108,6 +109,7 @@ function GlbHypercar({
   selectedDamping,
   xrayMode,
   showRawGhost,
+  showForceArrows = false,
   playing,
   quality = "high",
   exaggeration = 6.0,
@@ -329,6 +331,8 @@ function GlbHypercar({
   const haloMatRef = useRef<THREE.MeshBasicMaterial | null>(null);
   const springRefs = useRef<Array<THREE.Mesh | null>>([]);
   const rodRefs = useRef<Array<THREE.Mesh | null>>([]);
+  const springArrowRefs = useRef<Array<THREE.Group | null>>([]);
+  const damperArrowRefs = useRef<Array<THREE.Group | null>>([]);
 
   const smoothedAw = useRef<number>(0.42);
   const targetColor = useMemo(() => new THREE.Color(), []);
@@ -398,6 +402,30 @@ function GlbHypercar({
       const rodMesh = rodRefs.current[idx];
       if (rodMesh) {
         rodMesh.position.y = wheelTopY + springLen * 0.5;
+      }
+
+      // Optional Force Arrows on spring & damper
+      const spArrow = springArrowRefs.current[idx];
+      if (spArrow) {
+        spArrow.visible = showForceArrows;
+        if (showForceArrows) {
+          const comp = (st.springLength[idx] ?? 0.34) - 0.34;
+          const mag = THREE.MathUtils.clamp(Math.abs(comp) * 35.0, 0.25, 2.2);
+          spArrow.scale.set(1, mag, 1);
+          spArrow.rotation.z = comp <= 0 ? 0 : Math.PI;
+          spArrow.position.y = wheelTopY + springLen * 0.5;
+        }
+      }
+      const dmArrow = damperArrowRefs.current[idx];
+      if (dmArrow) {
+        dmArrow.visible = showForceArrows;
+        if (showForceArrows) {
+          const dVel = st.damperVelocity[idx] ?? 0;
+          const mag = THREE.MathUtils.clamp(Math.abs(dVel) * 3.5, 0.25, 2.2);
+          dmArrow.scale.set(1, mag, 1);
+          dmArrow.rotation.z = dVel <= 0 ? 0 : Math.PI;
+          dmArrow.position.y = wheelTopY + springLen * 0.5;
+        }
       }
     });
 
@@ -497,6 +525,42 @@ function GlbHypercar({
             <boxGeometry args={[0.11, 0.026, 0.48]} />
             <meshStandardMaterial color="#334155" metalness={0.7} roughness={0.35} />
           </mesh>
+
+          {/* Spring Force Arrow */}
+          <group
+            ref={(el) => {
+              springArrowRefs.current[idx] = el;
+            }}
+            visible={showForceArrows}
+            position={[w.center.x + 0.07, w.center.y + 0.16, w.center.z * 0.72]}
+          >
+            <mesh position={[0, 0.08, 0]}>
+              <cylinderGeometry args={[0.008, 0.008, 0.16, 8]} />
+              <meshBasicMaterial color="#38bdf8" toneMapped={false} />
+            </mesh>
+            <mesh position={[0, 0.18, 0]}>
+              <coneGeometry args={[0.022, 0.05, 8]} />
+              <meshBasicMaterial color="#38bdf8" toneMapped={false} />
+            </mesh>
+          </group>
+
+          {/* Damper Force Arrow */}
+          <group
+            ref={(el) => {
+              damperArrowRefs.current[idx] = el;
+            }}
+            visible={showForceArrows}
+            position={[w.center.x - 0.15, w.center.y + 0.16, w.center.z * 0.72]}
+          >
+            <mesh position={[0, 0.08, 0]}>
+              <cylinderGeometry args={[0.008, 0.008, 0.16, 8]} />
+              <meshBasicMaterial color={damperColor} toneMapped={false} />
+            </mesh>
+            <mesh position={[0, 0.18, 0]}>
+              <coneGeometry args={[0.022, 0.05, 8]} />
+              <meshBasicMaterial color={damperColor} toneMapped={false} />
+            </mesh>
+          </group>
         </group>
       ))}
     </group>
@@ -559,6 +623,8 @@ function ProceduralHypercarFallback({
   const spinRefs = useRef<Array<THREE.Group | null>>([]);
   const springRefs = useRef<Array<THREE.Mesh | null>>([]);
   const rodRefs = useRef<Array<THREE.Mesh | null>>([]);
+  const springArrowRefs = useRef<Array<THREE.Group | null>>([]);
+  const damperArrowRefs = useRef<Array<THREE.Group | null>>([]);
   const smoothedAw = useRef<number>(0.42);
   const targetColor = useMemo(() => new THREE.Color(), []);
   const damperColor = DAMPER_COLORS[selectedDamping];

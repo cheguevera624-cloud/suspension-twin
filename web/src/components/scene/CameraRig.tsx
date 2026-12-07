@@ -1,9 +1,11 @@
 import React, { useEffect, useRef } from "react";
 import { OrbitControls } from "@react-three/drei";
-import { useThree } from "@react-three/fiber";
+import { useFrame, useThree } from "@react-three/fiber";
 import gsap from "gsap";
+import * as THREE from "three";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import type { CameraPreset } from "../../store/useRideLabStore";
+import type { VehicleState } from "../../types/vehicleState";
 
 const PRESET_VIEWS: Record<
   CameraPreset,
@@ -17,11 +19,29 @@ const PRESET_VIEWS: Record<
 
 interface CameraRigProps {
   preset: CameraPreset;
+  vehicleStateRef: React.MutableRefObject<VehicleState>;
+  eventNonce: number;
+  reducedMotion: boolean;
 }
 
-export default function CameraRig({ preset }: CameraRigProps) {
+export default function CameraRig({
+  preset,
+  vehicleStateRef,
+  eventNonce,
+  reducedMotion,
+}: CameraRigProps) {
   const { camera } = useThree();
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
+  const shakeTimerRef = useRef<number>(0);
+  const shakeAmpRef = useRef<number>(0);
+  const prevOffsetRef = useRef<THREE.Vector3>(new THREE.Vector3());
+
+  useEffect(() => {
+    if (eventNonce > 0 && !reducedMotion) {
+      shakeTimerRef.current = 0.4;
+      shakeAmpRef.current = 0.075;
+    }
+  }, [eventNonce, reducedMotion]);
 
   useEffect(() => {
     const view = PRESET_VIEWS[preset];
@@ -30,7 +50,7 @@ export default function CameraRig({ preset }: CameraRigProps) {
       x: view.pos[0],
       y: view.pos[1],
       z: view.pos[2],
-      duration: 0.75,
+      duration: reducedMotion ? 0.01 : 0.75,
       ease: "power3.out",
       onUpdate: () => controlsRef.current?.update(),
     });
@@ -41,12 +61,56 @@ export default function CameraRig({ preset }: CameraRigProps) {
         x: view.target[0],
         y: view.target[1],
         z: view.target[2],
-        duration: 0.75,
+        duration: reducedMotion ? 0.01 : 0.75,
         ease: "power3.out",
         onUpdate: () => controlsRef.current?.update(),
       });
     }
-  }, [preset, camera]);
+  }, [preset, camera, reducedMotion]);
+
+  useFrame((_, delta) => {
+    const dt = Math.min(delta, 0.05);
+    const st = vehicleStateRef.current;
+
+    // Speed-dependent FOV widening (44 deg -> up to 51 deg)
+    if (camera instanceof THREE.PerspectiveCamera) {
+      const speedNorm = THREE.MathUtils.clamp((st.vehicleSpeed - 20) / 100, 0, 1);
+      const targetFov = reducedMotion ? 44 : 44 + speedNorm * 7.0;
+      if (Math.abs(camera.fov - targetFov) > 0.05) {
+        camera.fov = THREE.MathUtils.damp(camera.fov, targetFov, 4.5, dt);
+        camera.updateProjectionMatrix();
+      }
+    }
+
+    // Remove previous frame's shake offset before applying new one
+    camera.position.sub(prevOffsetRef.current);
+    prevOffsetRef.current.set(0, 0, 0);
+
+    // Trigger subtle shake on high wheel-hop impacts
+    const maxHop = Math.max(
+      Math.abs(st.wheelHop[0]),
+      Math.abs(st.wheelHop[1]),
+      Math.abs(st.wheelHop[2]),
+      Math.abs(st.wheelHop[3])
+    );
+    if (!reducedMotion && maxHop > 0.025 && shakeTimerRef.current <= 0) {
+      shakeTimerRef.current = 0.4;
+      shakeAmpRef.current = Math.min(0.08, maxHop * 1.4);
+    }
+
+    // 400 ms decaying camera shake
+    if (!reducedMotion && shakeTimerRef.current > 0) {
+      shakeTimerRef.current = Math.max(0, shakeTimerRef.current - dt);
+      const decay = shakeTimerRef.current / 0.4;
+      const amp = shakeAmpRef.current * decay * decay;
+      prevOffsetRef.current.set(
+        (Math.random() - 0.5) * amp,
+        (Math.random() - 0.5) * amp * 1.3,
+        (Math.random() - 0.5) * amp
+      );
+      camera.position.add(prevOffsetRef.current);
+    }
+  });
 
   return (
     <OrbitControls

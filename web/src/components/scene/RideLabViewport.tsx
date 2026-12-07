@@ -1,8 +1,9 @@
 import React, { useRef } from "react";
 import { Canvas, useFrame } from "@react-three/fiber";
-import { Eye, Ghost } from "lucide-react";
+import { ArrowUpDown, Eye, Ghost } from "lucide-react";
 import * as THREE from "three";
 import type { PlaybackResponse, ScenarioMeta } from "../../api/client";
+import { usePrefersReducedMotion } from "../../hooks/usePrefersReducedMotion";
 import {
   buildVehicleStateAtTime,
   type LiveOrPlaybackData,
@@ -11,6 +12,8 @@ import {
 import { useRideLabStore } from "../../store/useRideLabStore";
 import type { VehicleState } from "../../types/vehicleState";
 import CameraRig from "./CameraRig";
+import MotionEffects from "./MotionEffects";
+import PostProcessingEffects from "./PostProcessingEffects";
 import RoadEnvironment from "./RoadEnvironment";
 import XRayHypercar from "./XRayHypercar";
 
@@ -40,7 +43,6 @@ function SimulationDriver({
     const dt = Math.min(delta, 0.05);
     const state = useRideLabStore.getState();
 
-    // FPS counter
     frames.current += 1;
     elapsed.current += dt;
     if (elapsed.current >= 0.5) {
@@ -49,7 +51,6 @@ function SimulationDriver({
       elapsed.current = 0;
     }
 
-    // Advance playbackTime when playing
     let curT = state.playbackTime;
     if (state.playing) {
       const dur = Math.max(state.playbackDuration, 0.5);
@@ -59,7 +60,6 @@ function SimulationDriver({
         state.setPlaybackTime(curT);
         uiSyncElapsed.current = 0;
       } else {
-        // Keep store synced smoothly without spamming React every single frame
         useRideLabStore.setState({ playbackTime: curT });
       }
     }
@@ -104,8 +104,13 @@ export default function RideLabViewport({
     toggleXrayMode,
     showRawGhost,
     toggleShowRawGhost,
+    showForceArrows,
+    toggleShowForceArrows,
     playing,
+    eventNonce,
   } = useRideLabStore();
+
+  const reducedMotion = usePrefersReducedMotion();
 
   const speedReadout =
     mode === "playback" && activeScenario ? activeScenario.speed_kmh : sliders.speedKmh;
@@ -176,6 +181,18 @@ export default function RideLabViewport({
         )}
         <button
           type="button"
+          onClick={toggleShowForceArrows}
+          aria-label="Toggle force arrows"
+          aria-pressed={showForceArrows}
+          className={`rl-panel px-2.5 py-1 text-[11px] font-mono flex items-center gap-1.5 transition ${
+            showForceArrows ? "border-cyanTwin/60 text-cyanTwin" : "text-[var(--rl-muted)]"
+          }`}
+        >
+          <ArrowUpDown className="h-3.5 w-3.5" />
+          <span>Force arrows</span>
+        </button>
+        <button
+          type="button"
           onClick={toggleXrayMode}
           aria-label="Toggle X-ray shell"
           aria-pressed={xrayMode}
@@ -228,10 +245,28 @@ export default function RideLabViewport({
             selectedDamping={dampingReadout}
             xrayMode={xrayMode}
             showRawGhost={mode === "playback" && showRawGhost}
+            showForceArrows={showForceArrows}
             playing={playing}
             quality={quality}
           />
-          <CameraRig preset={cameraPreset} />
+          <MotionEffects
+            vehicleStateRef={vehicleStateRef}
+            quality={quality}
+            playing={playing}
+            eventNonce={eventNonce}
+            reducedMotion={reducedMotion}
+          />
+          <CameraRig
+            preset={cameraPreset}
+            vehicleStateRef={vehicleStateRef}
+            eventNonce={eventNonce}
+            reducedMotion={reducedMotion}
+          />
+          <PostProcessingEffects
+            quality={quality}
+            cameraPreset={cameraPreset}
+            speedKmh={speedReadout}
+          />
         </Canvas>
       </div>
 

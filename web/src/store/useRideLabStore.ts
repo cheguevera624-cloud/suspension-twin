@@ -56,6 +56,7 @@ export interface RideLabState {
   selectedDamping: DampingPreset;
   xrayMode: boolean;
   showRawGhost: boolean;
+  showForceArrows: boolean;
   roadEvent: RoadEventType;
   eventNonce: number;
 
@@ -79,6 +80,7 @@ export interface RideLabState {
   setSelectedDamping: (damping: DampingPreset) => void;
   toggleXrayMode: () => void;
   toggleShowRawGhost: () => void;
+  toggleShowForceArrows: () => void;
   triggerRoadEvent: (event: RoadEventType) => void;
 }
 
@@ -107,6 +109,7 @@ export const useRideLabStore = create<RideLabState>((set) => ({
   selectedDamping: "medium",
   xrayMode: true,
   showRawGhost: true,
+  showForceArrows: false,
   roadEvent: "none",
   eventNonce: 0,
 
@@ -141,6 +144,7 @@ export const useRideLabStore = create<RideLabState>((set) => ({
   setSelectedDamping: (selectedDamping) => set({ selectedDamping }),
   toggleXrayMode: () => set((s) => ({ xrayMode: !s.xrayMode })),
   toggleShowRawGhost: () => set((s) => ({ showRawGhost: !s.showRawGhost })),
+  toggleShowForceArrows: () => set((s) => ({ showForceArrows: !s.showForceArrows })),
   triggerRoadEvent: (roadEvent) =>
     set((s) => ({ roadEvent, eventNonce: s.eventNonce + 1 })),
 }));

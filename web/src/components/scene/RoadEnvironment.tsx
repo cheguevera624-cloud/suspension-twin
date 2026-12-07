@@ -17,26 +17,27 @@ function createRoadTexture(isDark: boolean): THREE.CanvasTexture {
   canvas.height = 512;
   const ctx = canvas.getContext("2d")!;
 
-  ctx.fillStyle = isDark ? "#131b2b" : "#cbd5e1";
+  // Darkened asphalt so the hypercar stands out as the visual focus
+  ctx.fillStyle = isDark ? "#080d16" : "#475569";
   ctx.fillRect(0, 0, 512, 512);
 
   // Subtle asphalt grain
   for (let i = 0; i < 3500; i += 1) {
     const x = Math.random() * 512;
     const y = Math.random() * 512;
-    ctx.fillStyle = isDark ? "rgba(255,255,255,0.03)" : "rgba(15,23,42,0.04)";
+    ctx.fillStyle = isDark ? "rgba(255,255,255,0.025)" : "rgba(255,255,255,0.04)";
     ctx.fillRect(x, y, 2, 2);
   }
 
-  // Edge lines
-  ctx.fillStyle = isDark ? "#22d3ee" : "#0284c7";
-  ctx.fillRect(0, 18, 512, 8);
-  ctx.fillRect(0, 486, 512, 8);
+  // Subtle edge lines
+  ctx.fillStyle = isDark ? "rgba(34,211,238,0.45)" : "rgba(226,232,240,0.75)";
+  ctx.fillRect(0, 18, 512, 5);
+  ctx.fillRect(0, 489, 512, 5);
 
   // Dashed center line
-  ctx.fillStyle = isDark ? "#e2e8f0" : "#ffffff";
+  ctx.fillStyle = isDark ? "rgba(226,232,240,0.4)" : "rgba(248,250,252,0.7)";
   for (let x = 24; x < 512; x += 128) {
-    ctx.fillRect(x, 250, 72, 12);
+    ctx.fillRect(x, 252, 68, 8);
   }
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -63,6 +64,7 @@ export default function RoadEnvironment({
   useEffect(() => () => roadTex.dispose(), [roadTex]);
 
   const polesRef = useRef<THREE.InstancedMesh | null>(null);
+  const reflectorsRef = useRef<THREE.InstancedMesh | null>(null);
   const offsetRef = useRef<number>(0);
   const dummy = useMemo(() => new THREE.Object3D(), []);
 
@@ -72,16 +74,21 @@ export default function RoadEnvironment({
     offsetRef.current += speedMs * dt;
     roadTex.offset.x = (offsetRef.current / 3.2) % 1;
 
-    if (polesRef.current) {
+    if (polesRef.current && reflectorsRef.current) {
       for (let i = 0; i < POLE_COUNT; i += 1) {
-        const side = i % 2 === 0 ? -3.1 : 3.1;
+        const side = i % 2 === 0 ? -2.95 : 2.95;
         const base = ((Math.floor(i / 2) / (POLE_COUNT / 2)) * POLE_SPAN - offsetRef.current) % POLE_SPAN;
         const x = ((base + POLE_SPAN) % POLE_SPAN) - POLE_SPAN * 0.5;
-        dummy.position.set(x, 1.4, side);
+        dummy.position.set(x, 0.45, side);
         dummy.updateMatrix();
         polesRef.current.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(x, 0.82, side);
+        dummy.updateMatrix();
+        reflectorsRef.current.setMatrixAt(i, dummy.matrix);
       }
       polesRef.current.instanceMatrix.needsUpdate = true;
+      reflectorsRef.current.instanceMatrix.needsUpdate = true;
     }
   });
 
@@ -171,15 +178,22 @@ export default function RoadEnvironment({
         <meshStandardMaterial map={roadTex} roughness={0.65} metalness={0.1} />
       </mesh>
 
-      {/* Instanced Roadside Light Poles */}
+      {/* Instanced Thin Reflective Delineator Posts */}
       <instancedMesh ref={polesRef} args={[undefined, undefined, POLE_COUNT]}>
-        <cylinderGeometry args={[0.035, 0.045, 2.8, 8]} />
+        <cylinderGeometry args={[0.016, 0.02, 0.9, 8]} />
         <meshStandardMaterial
-          color={isDark ? "#334155" : "#64748b"}
-          emissive={isDark ? "#22d3ee" : "#000000"}
-          emissiveIntensity={isDark ? 0.25 : 0}
-          metalness={0.6}
-          roughness={0.35}
+          color={isDark ? "#1e293b" : "#475569"}
+          metalness={0.5}
+          roughness={0.45}
+        />
+      </instancedMesh>
+      <instancedMesh ref={reflectorsRef} args={[undefined, undefined, POLE_COUNT]}>
+        <cylinderGeometry args={[0.019, 0.019, 0.08, 8]} />
+        <meshStandardMaterial
+          color="#f59e0b"
+          emissive="#f59e0b"
+          emissiveIntensity={isDark ? 1.15 : 0.3}
+          roughness={0.25}
         />
       </instancedMesh>
     </>

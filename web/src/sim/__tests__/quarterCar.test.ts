@@ -16,6 +16,10 @@ describe("TypeScript quarter-car twin and ISO 2631 Wk", () => {
     const bodyRelErr = Math.abs(tsBodyRms - refData.pyBodyRms) / refData.pyBodyRms;
     const awRelErr = Math.abs(tsAw - refData.pyAw) / refData.pyAw;
 
+    console.info(
+      `[TS vs Python] bodyRMS: py=${refData.pyBodyRms.toFixed(6)} ts=${tsBodyRms.toFixed(6)} err=${(bodyRelErr * 100).toFixed(4)}% | aw: py=${refData.pyAw.toFixed(6)} ts=${tsAw.toFixed(6)} err=${(awRelErr * 100).toFixed(4)}%`
+    );
+
     expect(bodyRelErr).toBeLessThan(0.02);
     expect(awRelErr).toBeLessThan(0.02);
   });
