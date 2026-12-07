@@ -55,6 +55,7 @@ export interface RideLabState {
   cameraPreset: CameraPreset;
   selectedDamping: DampingPreset;
   xrayMode: boolean;
+  showRawGhost: boolean;
   roadEvent: RoadEventType;
   eventNonce: number;
 
@@ -77,6 +78,7 @@ export interface RideLabState {
   setCameraPreset: (preset: CameraPreset) => void;
   setSelectedDamping: (damping: DampingPreset) => void;
   toggleXrayMode: () => void;
+  toggleShowRawGhost: () => void;
   triggerRoadEvent: (event: RoadEventType) => void;
 }
 
@@ -104,6 +106,7 @@ export const useRideLabStore = create<RideLabState>((set) => ({
   cameraPreset: "orbit",
   selectedDamping: "medium",
   xrayMode: true,
+  showRawGhost: true,
   roadEvent: "none",
   eventNonce: 0,
 
@@ -137,6 +140,7 @@ export const useRideLabStore = create<RideLabState>((set) => ({
   setCameraPreset: (cameraPreset) => set({ cameraPreset }),
   setSelectedDamping: (selectedDamping) => set({ selectedDamping }),
   toggleXrayMode: () => set((s) => ({ xrayMode: !s.xrayMode })),
+  toggleShowRawGhost: () => set((s) => ({ showRawGhost: !s.showRawGhost })),
   triggerRoadEvent: (roadEvent) =>
     set((s) => ({ roadEvent, eventNonce: s.eventNonce + 1 })),
 }));

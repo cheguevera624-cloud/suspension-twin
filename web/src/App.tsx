@@ -1,8 +1,10 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  fetchPlayback,
   fetchScenarios,
   postPredict,
   postRecommend,
+  type PlaybackResponse,
   type PredictResponse,
   type RecommendResponse,
   type ScenarioMeta,
@@ -12,20 +14,41 @@ import LeftControlsPanel from "./components/layout/LeftControlsPanel";
 import RideLabViewport from "./components/scene/RideLabViewport";
 import RightAnalyticsPanel from "./components/layout/RightAnalyticsPanel";
 import TimelineBar from "./components/layout/TimelineBar";
+import type { LiveOrPlaybackData } from "./sim/interpolation";
 import { useRideLabStore } from "./store/useRideLabStore";
 
 export default function App() {
-  const { mode, scenarioId, setScenarioId, sliders, selectedDamping } = useRideLabStore();
+  const {
+    mode,
+    scenarioId,
+    setScenarioId,
+    setPlaybackDuration,
+    sliders,
+    selectedDamping,
+    roadEvent,
+    eventNonce,
+  } = useRideLabStore();
 
   const [scenarios, setScenarios] = useState<ScenarioMeta[]>([]);
   const [loadingScenarios, setLoadingScenarios] = useState<boolean>(true);
   const [scenarioError, setScenarioError] = useState<string | null>(null);
+
+  const [playbackData, setPlaybackData] = useState<PlaybackResponse | null>(null);
+  const [liveSimData, setLiveSimData] = useState<{
+    playback: LiveOrPlaybackData | null;
+    aw: number;
+    isoClass: string;
+  }>({ playback: null, aw: 0.42, isoClass: "—" });
+
+  const workerRef = useRef<Worker | null>(null);
+  const workerReqIdRef = useRef<number>(0);
 
   const [prediction, setPrediction] = useState<PredictResponse | null>(null);
   const [recommendation, setRecommendation] = useState<RecommendResponse | null>(null);
   const [loadingPredict, setLoadingPredict] = useState<boolean>(false);
   const [apiError, setApiError] = useState<string | null>(null);
 
+  // Load scenario list
   useEffect(() => {
     const ctrl = new AbortController();
     setLoadingScenarios(true);
@@ -47,6 +70,67 @@ export default function App() {
       .finally(() => setLoadingScenarios(false));
     return () => ctrl.abort();
   }, []);
+
+  // Fetch /playback/{scenarioId} in Playback mode
+  useEffect(() => {
+    if (mode !== "playback" || !scenarioId) return;
+    const ctrl = new AbortController();
+    fetchPlayback(scenarioId, ctrl.signal)
+      .then((pb) => {
+        setPlaybackData(pb);
+        if (pb.time_s?.length) {
+          setPlaybackDuration(pb.time_s[pb.time_s.length - 1]);
+        }
+      })
+      .catch((err: unknown) => {
+        if ((err as Error).name !== "AbortError") {
+          setApiError(err instanceof Error ? err.message : "Failed to load playback.");
+        }
+      });
+    return () => ctrl.abort();
+  }, [mode, scenarioId, setPlaybackDuration]);
+
+  // Spawn 1 kHz Web Worker for Live mode
+  useEffect(() => {
+    const worker = new Worker(new URL("./sim/simWorker.ts", import.meta.url), {
+      type: "module",
+    });
+    worker.onmessage = (e: MessageEvent) => {
+      const { requestId, aw, isoClass, playback } = e.data;
+      if (requestId === workerReqIdRef.current) {
+        setLiveSimData({ playback, aw, isoClass });
+        if (playback?.time_s?.length) {
+          setPlaybackDuration(playback.time_s[playback.time_s.length - 1]);
+        }
+      }
+    };
+    workerRef.current = worker;
+    return () => worker.terminate();
+  }, [setPlaybackDuration]);
+
+  // Post Live simulation parameters whenever sliders, damping, or road event change
+  useEffect(() => {
+    if (!workerRef.current) return;
+    workerReqIdRef.current += 1;
+    workerRef.current.postMessage({
+      requestId: workerReqIdRef.current,
+      roadClass: sliders.roadClass,
+      speedKmh: sliders.speedKmh,
+      sprungMassKg: sliders.sprungMassKg,
+      dampingSetting: selectedDamping,
+      eventType: roadEvent,
+      modelType: "half",
+      nonlinear: true,
+      skyhook: false,
+    });
+  }, [
+    sliders.roadClass,
+    sliders.speedKmh,
+    sliders.sprungMassKg,
+    selectedDamping,
+    roadEvent,
+    eventNonce,
+  ]);
 
   const activeScenario = useMemo(
     () => scenarios.find((s) => s.scenario_id === scenarioId),
@@ -108,6 +192,13 @@ export default function App() {
     };
   }, [queryRoad, querySpeed, queryMass, queryDamping]);
 
+  const activeSeries = mode === "live" ? liveSimData.playback : playbackData;
+  const awLive =
+    mode === "live"
+      ? liveSimData.aw
+      : prediction?.aw_pred ?? activeScenario?.aw_true ?? 0.42;
+  const supportedFlag = prediction ? prediction.supported : activeScenario?.supported ?? true;
+
   return (
     <div className="min-h-screen lg:h-screen w-full flex flex-col gap-2 p-2 lg:overflow-hidden">
       <TopBar
@@ -116,13 +207,17 @@ export default function App() {
         scenarioError={scenarioError}
       />
 
-      {/* Responsive middle workspace: 3D canvas first on mobile, 3-col on desktop */}
       <main className="flex-1 min-h-0 flex flex-col lg:flex-row gap-2">
         <div className="order-2 lg:order-1 flex">
           <LeftControlsPanel />
         </div>
         <div className="order-1 lg:order-2 flex-1 min-w-0 min-h-[380px] lg:h-full flex">
-          <RideLabViewport activeScenario={activeScenario} awLive={prediction?.aw_pred} />
+          <RideLabViewport
+            activeScenario={activeScenario}
+            series={activeSeries}
+            awLive={awLive}
+            supported={supportedFlag}
+          />
         </div>
         <div className="order-3 lg:order-3 flex">
           <RightAnalyticsPanel
@@ -134,7 +229,10 @@ export default function App() {
         </div>
       </main>
 
-      <TimelineBar />
+      <TimelineBar
+        dropoutMask={mode === "playback" ? playbackData?.dropout_mask : undefined}
+        anomalyMask={mode === "playback" ? playbackData?.anomaly_mask : undefined}
+      />
     </div>
   );
 }

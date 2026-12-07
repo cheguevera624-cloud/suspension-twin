@@ -1,10 +1,35 @@
-import React from "react";
+import React, { useMemo } from "react";
 import { Pause, Play } from "lucide-react";
 import { useRideLabStore } from "../../store/useRideLabStore";
 
 const SPEED_OPTIONS = [0.25, 0.5, 1, 2, 4];
 
-export default function TimelineBar() {
+interface TimelineBarProps {
+  dropoutMask?: boolean[];
+  anomalyMask?: boolean[];
+}
+
+function buildMaskSpans(mask?: boolean[]): Array<{ leftPct: number; widthPct: number }> {
+  if (!mask || mask.length === 0) return [];
+  const n = mask.length;
+  const spans: Array<{ leftPct: number; widthPct: number }> = [];
+  let start: number | null = null;
+  for (let i = 0; i <= n; i += 1) {
+    const active = i < n ? mask[i] : false;
+    if (active && start === null) {
+      start = i;
+    } else if (!active && start !== null) {
+      spans.push({
+        leftPct: (start / n) * 100,
+        widthPct: Math.max(0.5, ((i - start) / n) * 100),
+      });
+      start = null;
+    }
+  }
+  return spans;
+}
+
+export default function TimelineBar({ dropoutMask, anomalyMask }: TimelineBarProps) {
   const {
     playing,
     togglePlaying,
@@ -14,6 +39,9 @@ export default function TimelineBar() {
     speed,
     setSpeed,
   } = useRideLabStore();
+
+  const dropoutSpans = useMemo(() => buildMaskSpans(dropoutMask), [dropoutMask]);
+  const anomalySpans = useMemo(() => buildMaskSpans(anomalyMask), [anomalyMask]);
 
   return (
     <footer className="rl-panel px-4 py-2.5 flex flex-wrap items-center gap-3 z-20">
@@ -32,8 +60,26 @@ export default function TimelineBar() {
         <span>{playbackDuration.toFixed(2)}s</span>
       </div>
 
-      {/* Scrubber with placeholder dropout/anomaly track */}
-      <div className="relative flex-1 min-w-[180px] flex items-center">
+      {/* Scrubber with shaded dropout (amber) & anomaly (red) regions */}
+      <div className="relative flex-1 min-w-[180px] flex items-center h-6">
+        <div className="absolute inset-x-0 h-2 rounded-full bg-slate-500/20 overflow-hidden pointer-events-none">
+          {dropoutSpans.map((sp, i) => (
+            <div
+              key={`d-${i}`}
+              className="absolute top-0 bottom-0 bg-amberSensor/60"
+              style={{ left: `${sp.leftPct}%`, width: `${sp.widthPct}%` }}
+              title="Sensor dropout"
+            />
+          ))}
+          {anomalySpans.map((sp, i) => (
+            <div
+              key={`a-${i}`}
+              className="absolute top-0 bottom-0 bg-comfortRed/80"
+              style={{ left: `${sp.leftPct}%`, width: `${sp.widthPct}%` }}
+              title="Sensor anomaly"
+            />
+          ))}
+        </div>
         <input
           type="range"
           aria-label="Timeline scrubber"
@@ -42,12 +88,16 @@ export default function TimelineBar() {
           step={0.01}
           value={playbackTime}
           onChange={(e) => setPlaybackTime(Number(e.target.value))}
-          className="w-full accent-cyanTwin"
+          className="relative w-full accent-cyanTwin bg-transparent cursor-pointer"
         />
       </div>
 
       {/* Playback Speed */}
-      <div className="rl-surface p-0.5 flex items-center gap-0.5" role="group" aria-label="Playback speed">
+      <div
+        className="rl-surface p-0.5 flex items-center gap-0.5"
+        role="group"
+        aria-label="Playback speed"
+      >
         {SPEED_OPTIONS.map((sp) => (
           <button
             key={sp}

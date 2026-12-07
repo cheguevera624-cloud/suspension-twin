@@ -1,24 +1,30 @@
-import React, { useEffect, useMemo, useRef } from "react";
+import React, { Component, Suspense, useEffect, useMemo, useRef } from "react";
+import { ContactShadows, useGLTF } from "@react-three/drei";
 import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import { DAMPER_COLORS, sampleComfortColor } from "../../config/rideLabColors";
-import type { DampingPreset } from "../../store/useRideLabStore";
+import type { DampingPreset, QualityLevel } from "../../store/useRideLabStore";
+import type { RawGhostState } from "../../sim/interpolation";
+import type { VehicleState } from "../../types/vehicleState";
 
-interface XRayHypercarProps {
-  speedKmh: number;
+const DRACO_DECODER_URL = "https://www.gstatic.com/draco/versioned/decoders/1.5.6/";
+const CAR_GLB_URL = "/models/car.glb";
+
+useGLTF.setDecoderPath(DRACO_DECODER_URL);
+
+export interface XRayHypercarProps {
+  vehicleStateRef: React.MutableRefObject<VehicleState>;
+  ghostStateRef: React.MutableRefObject<RawGhostState>;
   selectedDamping: DampingPreset;
   xrayMode: boolean;
+  showRawGhost: boolean;
   playing: boolean;
-  aw: number;
+  quality?: QualityLevel;
+  exaggeration?: number;
 }
 
-const WHEEL_RADIUS = 0.32;
-const CORNERS: Array<{
-  id: string;
-  x: number;
-  z: number;
-  side: number;
-}> = [
+const DEFAULT_WHEEL_RADIUS = 0.32;
+const DEFAULT_CORNERS: Array<{ id: string; x: number; z: number; side: number }> = [
   { id: "FL", x: 1.32, z: 0.86, side: 1 },
   { id: "FR", x: 1.32, z: -0.86, side: -1 },
   { id: "RL", x: -1.32, z: 0.88, side: 1 },
@@ -26,7 +32,6 @@ const CORNERS: Array<{
 ];
 
 function buildBodyGeometry(): THREE.BufferGeometry {
-  // Low, wide hypercar side profile extruded along Z and centered
   const s = new THREE.Shape();
   s.moveTo(-2.12, 0.24);
   s.lineTo(-2.05, 0.56);
@@ -64,12 +69,448 @@ function buildHelixGeometry(): THREE.TubeGeometry {
   return new THREE.TubeGeometry(curve, 72, 0.011, 8, false);
 }
 
-export default function XRayHypercar({
-  speedKmh,
+class GlbErrorBoundary extends Component<
+  { fallback: React.ReactNode; children: React.ReactNode },
+  { hasError: boolean }
+> {
+  constructor(props: { fallback: React.ReactNode; children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  componentDidCatch(err: Error): void {
+    console.warn("[Ride Lab] Falling back to procedural hypercar:", err.message);
+  }
+
+  render(): React.ReactNode {
+    if (this.state.hasError) {
+      return this.props.fallback;
+    }
+    return this.props.children;
+  }
+}
+
+interface WheelSplitInfo {
+  id: string;
+  pivotGroup: THREE.Group;
+  center: THREE.Vector3;
+  radius: number;
+  side: number;
+}
+
+function GlbHypercar({
+  vehicleStateRef,
+  ghostStateRef,
   selectedDamping,
   xrayMode,
+  showRawGhost,
   playing,
-  aw,
+  quality = "high",
+  exaggeration = 6.0,
+}: XRayHypercarProps) {
+  const gltf = useGLTF(CAR_GLB_URL, DRACO_DECODER_URL);
+  const helixGeo = useMemo(() => buildHelixGeometry(), []);
+  const ghostGeo = useMemo(() => buildBodyGeometry(), []);
+  const ghostEdgesGeo = useMemo(() => new THREE.EdgesGeometry(ghostGeo, 18), [ghostGeo]);
+
+  useEffect(() => {
+    return () => {
+      helixGeo.dispose();
+      ghostGeo.dispose();
+      ghostEdgesGeo.dispose();
+    };
+  }, [helixGeo, ghostGeo, ghostEdgesGeo]);
+
+  const {
+    bodyGroup,
+    wheels,
+    paintMaterials,
+    glassMaterials,
+    brakeMaterials,
+    detectedNodes,
+  } = useMemo(() => {
+    const cloned = gltf.scene.clone(true);
+    const nodeNames: string[] = [];
+    cloned.traverse((obj) => {
+      if (obj.name) nodeNames.push(obj.name);
+    });
+
+    // Identify wheel objects by name first, fallback to position clusters
+    const findWheelByName = (tag: string): THREE.Object3D | null => {
+      let found: THREE.Object3D | null = null;
+      cloned.traverse((obj) => {
+        if (!found && obj.name.toLowerCase() === tag) {
+          found = obj;
+        }
+      });
+      return found;
+    };
+
+    const namedWheels: Array<{ id: string; obj: THREE.Object3D | null }> = [
+      { id: "FL", obj: findWheelByName("wheel_fl") },
+      { id: "FR", obj: findWheelByName("wheel_fr") },
+      { id: "RL", obj: findWheelByName("wheel_rl") },
+      { id: "RR", obj: findWheelByName("wheel_rr") },
+    ];
+
+    // Orient model to face +x using front vs rear wheel centers (or longest horizontal axis)
+    const orientWrapper = new THREE.Group();
+    orientWrapper.add(cloned);
+    orientWrapper.updateMatrixWorld(true);
+
+    if (namedWheels.every((w) => w.obj !== null)) {
+      const boxCenter = (obj: THREE.Object3D) =>
+        new THREE.Box3().setFromObject(obj).getCenter(new THREE.Vector3());
+      const frontMid = boxCenter(namedWheels[0].obj!)
+        .add(boxCenter(namedWheels[1].obj!))
+        .multiplyScalar(0.5);
+      const rearMid = boxCenter(namedWheels[2].obj!)
+        .add(boxCenter(namedWheels[3].obj!))
+        .multiplyScalar(0.5);
+      const fwd = frontMid.sub(rearMid);
+      const yawToPlusX = Math.atan2(fwd.z, fwd.x);
+      orientWrapper.rotation.y = yawToPlusX;
+      orientWrapper.updateMatrixWorld(true);
+    } else {
+      const box = new THREE.Box3().setFromObject(orientWrapper);
+      const size = box.getSize(new THREE.Vector3());
+      if (size.z > size.x) {
+        orientWrapper.rotation.y = Math.PI / 2;
+        orientWrapper.updateMatrixWorld(true);
+      }
+    }
+
+    // Scale to 4.5 m length and place wheels on y = 0, centered on X and Z
+    const normBox = new THREE.Box3().setFromObject(orientWrapper);
+    const normSize = normBox.getSize(new THREE.Vector3());
+    const scale = 4.5 / Math.max(normSize.x, 1e-3);
+    orientWrapper.scale.setScalar(scale);
+    orientWrapper.updateMatrixWorld(true);
+
+    const scaledBox = new THREE.Box3().setFromObject(orientWrapper);
+    const scaledCenter = scaledBox.getCenter(new THREE.Vector3());
+    orientWrapper.position.set(-scaledCenter.x, -scaledBox.min.y, -scaledCenter.z);
+    orientWrapper.updateMatrixWorld(true);
+
+    // Upgrade paint & glass materials and enable shadows
+    const paintMats: THREE.MeshPhysicalMaterial[] = [];
+    const glassMats: THREE.Material[] = [];
+    const brakeMats: THREE.MeshStandardMaterial[] = [];
+
+    orientWrapper.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      obj.castShadow = true;
+      obj.receiveShadow = true;
+      const n = obj.name.toLowerCase();
+      const origMat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+      const origColor =
+        origMat && "color" in origMat && origMat.color instanceof THREE.Color
+          ? origMat.color.clone()
+          : new THREE.Color("#1e293b");
+
+      if (n.includes("body") || n === "blue" || n.includes("paint") || n.includes("yellow_trim")) {
+        const phys = new THREE.MeshPhysicalMaterial({
+          color: origColor,
+          emissive: new THREE.Color("#38bdf8"),
+          emissiveIntensity: 0.14,
+          roughness: 0.16,
+          metalness: 0.35,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.08,
+          ior: 1.45,
+          iridescence: 0.35,
+          envMapIntensity: 1.35,
+          transparent: true,
+          opacity: 0.28,
+        });
+        obj.material = phys;
+        paintMats.push(phys);
+      } else if (n.includes("glass")) {
+        const glass = new THREE.MeshPhysicalMaterial({
+          color: new THREE.Color("#0b192c"),
+          transmission: 0.55,
+          roughness: 0.08,
+          ior: 1.5,
+          clearcoat: 1.0,
+          transparent: true,
+          opacity: 0.25,
+        });
+        obj.material = glass;
+        glassMats.push(glass);
+      } else if (n.includes("brake")) {
+        const brk = new THREE.MeshStandardMaterial({
+          color: new THREE.Color("#7f1d1d"),
+          emissive: new THREE.Color("#ff3b30"),
+          emissiveIntensity: 1.8,
+          metalness: 0.65,
+          roughness: 0.28,
+        });
+        obj.material = brk;
+        brakeMats.push(brk);
+      }
+    });
+
+    // Split into bodyGroup and 4 independent wheelGroups positioned at each wheel's world center
+    const splitWheels: WheelSplitInfo[] = [];
+    const wheelCandidates: Array<{ id: string; obj: THREE.Object3D }> = [];
+
+    if (namedWheels.every((w) => w.obj !== null)) {
+      namedWheels.forEach((w) => wheelCandidates.push({ id: w.id, obj: w.obj! }));
+    } else {
+      // Fallback: cluster meshes near the bottom with "wheel"/"tire"/"rim" in name
+      const candidates: Array<{ obj: THREE.Object3D; center: THREE.Vector3 }> = [];
+      orientWrapper.traverse((obj) => {
+        const n = obj.name.toLowerCase();
+        if (n.includes("wheel") || n.includes("tire")) {
+          const c = new THREE.Box3().setFromObject(obj).getCenter(new THREE.Vector3());
+          candidates.push({ obj, center: c });
+        }
+      });
+      candidates.slice(0, 4).forEach((c) => {
+        const id = `${c.center.x >= 0 ? "F" : "R"}${c.center.z >= 0 ? "L" : "R"}`;
+        wheelCandidates.push({ id, obj: c.obj });
+      });
+    }
+
+    const orderIds = ["FL", "FR", "RL", "RR"];
+    wheelCandidates.sort((a, b) => orderIds.indexOf(a.id) - orderIds.indexOf(b.id));
+
+    wheelCandidates.forEach(({ id, obj }) => {
+      const wBox = new THREE.Box3().setFromObject(obj);
+      const wCenter = wBox.getCenter(new THREE.Vector3());
+      const wSize = wBox.getSize(new THREE.Vector3());
+      const radius = Math.max(0.24, wSize.y * 0.5);
+
+      const pivotGroup = new THREE.Group();
+      pivotGroup.name = `pivot_${id}`;
+      pivotGroup.position.copy(wCenter);
+
+      // Attach preserving world transform, then parent to pivotGroup
+      pivotGroup.attach(obj);
+
+      splitWheels.push({
+        id,
+        pivotGroup,
+        center: wCenter.clone(),
+        radius,
+        side: wCenter.z >= 0 ? 1 : -1,
+      });
+    });
+
+    return {
+      bodyGroup: orientWrapper,
+      wheels: splitWheels,
+      paintMaterials: paintMats,
+      glassMaterials: glassMats,
+      brakeMaterials: brakeMats,
+      detectedNodes: nodeNames,
+    };
+  }, [gltf]);
+
+  useEffect(() => {
+    console.info("[Ride Lab] Loaded car.glb detected nodes:", detectedNodes);
+    console.info(
+      "[Ride Lab] Split wheel groups:",
+      wheels.map((w) => ({
+        id: w.id,
+        center: [w.center.x.toFixed(2), w.center.y.toFixed(2), w.center.z.toFixed(2)],
+        radius: w.radius.toFixed(3),
+      }))
+    );
+  }, [detectedNodes, wheels]);
+
+  const chassisRef = useRef<THREE.Group | null>(null);
+  const ghostRef = useRef<THREE.Group | null>(null);
+  const haloRef = useRef<THREE.Mesh | null>(null);
+  const haloMatRef = useRef<THREE.MeshBasicMaterial | null>(null);
+  const springRefs = useRef<Array<THREE.Mesh | null>>([]);
+  const rodRefs = useRef<Array<THREE.Mesh | null>>([]);
+
+  const smoothedAw = useRef<number>(0.42);
+  const targetColor = useMemo(() => new THREE.Color(), []);
+  const pulseTimeRef = useRef<number>(0);
+
+  const damperColor = DAMPER_COLORS[selectedDamping];
+
+  useFrame((_, delta) => {
+    const dt = Math.min(delta, 0.05);
+    const st = vehicleStateRef.current;
+    const gh = ghostStateRef.current;
+    const speedMs = playing ? st.vehicleSpeed / 3.6 : 0;
+    pulseTimeRef.current += dt;
+
+    // Smooth paint emissive comfort tint & X-ray opacity
+    smoothedAw.current = THREE.MathUtils.damp(smoothedAw.current, st.aw, 5.0, dt);
+    sampleComfortColor(smoothedAw.current, targetColor);
+    const targetOpacity = xrayMode ? 0.28 : 0.96;
+    paintMaterials.forEach((mat) => {
+      mat.emissive.lerp(targetColor, Math.min(1, dt * 6));
+      mat.opacity = THREE.MathUtils.damp(mat.opacity, targetOpacity, 7, dt);
+    });
+    glassMaterials.forEach((mat) => {
+      mat.opacity = THREE.MathUtils.damp(mat.opacity, xrayMode ? 0.22 : 0.55, 7, dt);
+    });
+
+    const heave = THREE.MathUtils.clamp(st.heave * exaggeration, -0.25, 0.35);
+    const pitch = THREE.MathUtils.clamp(st.pitch * exaggeration * 0.5, -0.18, 0.18);
+    const roll = THREE.MathUtils.clamp(st.roll * exaggeration * 0.5, -0.14, 0.14);
+
+    if (chassisRef.current) {
+      chassisRef.current.position.y = heave;
+      chassisRef.current.rotation.z = pitch;
+      chassisRef.current.rotation.x = roll;
+    }
+
+    if (ghostRef.current) {
+      ghostRef.current.visible = showRawGhost;
+      ghostRef.current.position.y = THREE.MathUtils.clamp(gh.heave * exaggeration, -0.35, 0.45);
+      ghostRef.current.rotation.z = pitch * 0.85;
+    }
+
+    if (haloRef.current && haloMatRef.current) {
+      const sigma = st.sigma ?? 0.005;
+      const baseScale = 1.0 + Math.min(0.45, sigma * 18.0) + (st.isDropout ? 0.16 : 0.0);
+      const pulse = 1.0 + Math.sin(pulseTimeRef.current * (st.isDropout ? 7.0 : 3.2)) * 0.035;
+      haloRef.current.scale.set(baseScale * pulse, baseScale * pulse, 1);
+      haloRef.current.position.y = 0.05 + heave * 0.3;
+      haloMatRef.current.color.set(st.isDropout ? "#f59e0b" : "#22d3ee");
+      haloMatRef.current.opacity = st.isDropout ? 0.65 : 0.36;
+    }
+
+    wheels.forEach((w, idx) => {
+      const hop = THREE.MathUtils.clamp((st.wheelHop[idx] ?? 0) * exaggeration, -0.16, 0.22);
+      w.pivotGroup.position.y = w.center.y + hop;
+      w.pivotGroup.rotation.z -= (speedMs / w.radius) * dt;
+
+      const cornerChassisY = w.center.y + 0.3 + heave + w.center.x * pitch - w.center.z * roll;
+      const wheelTopY = w.center.y + hop + 0.02;
+      const springLen = Math.max(0.12, cornerChassisY - wheelTopY);
+
+      const springMesh = springRefs.current[idx];
+      if (springMesh) {
+        springMesh.position.y = wheelTopY;
+        springMesh.scale.y = springLen;
+      }
+      const rodMesh = rodRefs.current[idx];
+      if (rodMesh) {
+        rodMesh.position.y = wheelTopY + springLen * 0.5;
+      }
+    });
+
+    const meanHop =
+      (Math.abs(st.wheelHop[0]) +
+        Math.abs(st.wheelHop[1]) +
+        Math.abs(st.wheelHop[2]) +
+        Math.abs(st.wheelHop[3])) *
+      0.25;
+    brakeMaterials.forEach((bm) => {
+      bm.emissiveIntensity = 1.5 + Math.min(2.5, meanHop * exaggeration * 22.0);
+    });
+  });
+
+  return (
+    <group>
+      {/* Contact Shadows */}
+      <ContactShadows
+        position={[0, 0.005, 0]}
+        opacity={0.55}
+        scale={8.5}
+        blur={2.1}
+        far={2.2}
+        resolution={quality === "high" ? 512 : 256}
+        frames={quality === "high" ? undefined : 1}
+      />
+
+      {/* Uncertainty Halo Ring */}
+      <mesh ref={haloRef} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.05, 0]}>
+        <ringGeometry args={[2.35, 2.48, 64]} />
+        <meshBasicMaterial
+          ref={haloMatRef}
+          color="#22d3ee"
+          transparent
+          opacity={0.36}
+          side={THREE.DoubleSide}
+        />
+      </mesh>
+
+      {/* Raw Sensor Ghost Car (Amber Wireframe) */}
+      <group ref={ghostRef} visible={showRawGhost} position={[0, 0, 0.02]}>
+        <lineSegments geometry={ghostEdgesGeo}>
+          <lineBasicMaterial color="#f59e0b" transparent opacity={0.42} />
+        </lineSegments>
+      </group>
+
+      {/* GLB Body Group */}
+      <group ref={chassisRef}>
+        <primitive object={bodyGroup} />
+      </group>
+
+      {/* GLB 4 Independent Wheel Groups + X-Ray Suspension Overlay */}
+      {wheels.map((w, idx) => (
+        <group key={w.id}>
+          <primitive object={w.pivotGroup} />
+
+          {/* Helical Coil Spring */}
+          <mesh
+            ref={(el) => {
+              springRefs.current[idx] = el;
+            }}
+            position={[w.center.x, w.center.y, w.center.z * 0.72]}
+            geometry={helixGeo}
+          >
+            <meshStandardMaterial color="#e2e8f0" metalness={0.85} roughness={0.2} />
+          </mesh>
+
+          {/* Damper Outer Tube */}
+          <mesh position={[w.center.x - 0.08, w.center.y + 0.22, w.center.z * 0.72]}>
+            <cylinderGeometry args={[0.028, 0.028, 0.22, 12]} />
+            <meshStandardMaterial
+              color={damperColor}
+              emissive={damperColor}
+              emissiveIntensity={0.55}
+              metalness={0.6}
+              roughness={0.25}
+            />
+          </mesh>
+
+          {/* Damper Sliding Rod */}
+          <mesh
+            ref={(el) => {
+              rodRefs.current[idx] = el;
+            }}
+            position={[w.center.x - 0.08, w.center.y + 0.1, w.center.z * 0.72]}
+          >
+            <cylinderGeometry args={[0.013, 0.013, 0.24, 10]} />
+            <meshStandardMaterial color="#cbd5e1" metalness={0.9} roughness={0.15} />
+          </mesh>
+
+          {/* Upper & Lower Control Arms */}
+          <mesh position={[w.center.x, w.center.y + 0.1, w.center.z * 0.56]} rotation={[w.side * 0.08, 0, 0]}>
+            <boxGeometry args={[0.09, 0.022, 0.44]} />
+            <meshStandardMaterial color="#475569" metalness={0.7} roughness={0.35} />
+          </mesh>
+          <mesh position={[w.center.x, w.center.y - 0.02, w.center.z * 0.56]} rotation={[-w.side * 0.05, 0, 0]}>
+            <boxGeometry args={[0.11, 0.026, 0.48]} />
+            <meshStandardMaterial color="#334155" metalness={0.7} roughness={0.35} />
+          </mesh>
+        </group>
+      ))}
+    </group>
+  );
+}
+
+function ProceduralHypercarFallback({
+  vehicleStateRef,
+  ghostStateRef,
+  selectedDamping,
+  xrayMode,
+  showRawGhost,
+  playing,
+  exaggeration = 6.0,
 }: XRayHypercarProps) {
   useEffect(() => {
     console.info(
@@ -107,160 +548,83 @@ export default function XRayHypercar({
       opacity: 0.25,
       depthWrite: false,
     });
-
-    mat.onBeforeCompile = (shader) => {
-      shader.fragmentShader = shader.fragmentShader.replace(
-        "#include <dithering_fragment>",
-        `
-        float fresnel = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewPosition))), 2.5);
-        gl_FragColor.rgb += vec3(0.13, 0.83, 0.93) * fresnel * 0.55;
-        #include <dithering_fragment>
-        `
-      );
-    };
     return mat;
   }, []);
 
   useEffect(() => () => bodyMat.dispose(), [bodyMat]);
 
   const chassisRef = useRef<THREE.Group | null>(null);
+  const ghostRef = useRef<THREE.Group | null>(null);
   const wheelRefs = useRef<Array<THREE.Group | null>>([]);
   const spinRefs = useRef<Array<THREE.Group | null>>([]);
   const springRefs = useRef<Array<THREE.Mesh | null>>([]);
   const rodRefs = useRef<Array<THREE.Mesh | null>>([]);
-  const brakeMatRefs = useRef<Array<THREE.MeshStandardMaterial | null>>([]);
-
-  const smoothedAw = useRef<number>(aw);
+  const smoothedAw = useRef<number>(0.42);
   const targetColor = useMemo(() => new THREE.Color(), []);
-  const phaseRef = useRef<number>(0);
-
   const damperColor = DAMPER_COLORS[selectedDamping];
 
   useFrame((_, delta) => {
     const dt = Math.min(delta, 0.05);
-    const speedMs = playing ? speedKmh / 3.6 : 0;
-    if (playing) {
-      phaseRef.current += dt * (1.8 + speedMs * 0.12);
-    }
+    const st = vehicleStateRef.current;
+    const gh = ghostStateRef.current;
+    const speedMs = playing ? st.vehicleSpeed / 3.6 : 0;
 
-    // Smooth body emissive tint & X-ray opacity
-    smoothedAw.current = THREE.MathUtils.damp(smoothedAw.current, aw, 4.5, dt);
+    smoothedAw.current = THREE.MathUtils.damp(smoothedAw.current, st.aw, 5.0, dt);
     sampleComfortColor(smoothedAw.current, targetColor);
     bodyMat.emissive.lerp(targetColor, Math.min(1, dt * 6));
     bodyMat.opacity = THREE.MathUtils.damp(bodyMat.opacity, xrayMode ? 0.25 : 0.82, 7, dt);
 
-    const heave = playing ? Math.sin(phaseRef.current * 2.1) * 0.018 : 0;
-    const pitch = playing ? Math.sin(phaseRef.current * 1.4) * 0.012 : 0;
+    const heave = THREE.MathUtils.clamp(st.heave * exaggeration, -0.25, 0.35);
+    const pitch = THREE.MathUtils.clamp(st.pitch * exaggeration * 0.5, -0.18, 0.18);
+    const roll = THREE.MathUtils.clamp(st.roll * exaggeration * 0.5, -0.14, 0.14);
+
     if (chassisRef.current) {
       chassisRef.current.position.y = heave;
       chassisRef.current.rotation.z = pitch;
+      chassisRef.current.rotation.x = roll;
+    }
+    if (ghostRef.current) {
+      ghostRef.current.visible = showRawGhost;
+      ghostRef.current.position.y = THREE.MathUtils.clamp(gh.heave * exaggeration, -0.35, 0.45);
+      ghostRef.current.rotation.z = pitch * 0.85;
     }
 
-    const spinStep = (speedMs / WHEEL_RADIUS) * dt;
-    CORNERS.forEach((c, idx) => {
-      const hop = playing
-        ? Math.sin(phaseRef.current * 4.2 + (c.x > 0 ? 0 : 1.3) + c.side * 0.3) * 0.014
-        : 0;
+    const spinStep = (speedMs / DEFAULT_WHEEL_RADIUS) * dt;
+    DEFAULT_CORNERS.forEach((c, idx) => {
+      const hop = THREE.MathUtils.clamp(st.wheelHop[idx] * exaggeration, -0.16, 0.22);
       const wheelGrp = wheelRefs.current[idx];
-      if (wheelGrp) {
-        wheelGrp.position.y = WHEEL_RADIUS + hop;
-      }
+      if (wheelGrp) wheelGrp.position.y = DEFAULT_WHEEL_RADIUS + hop;
       const spinGrp = spinRefs.current[idx];
-      if (spinGrp) {
-        spinGrp.rotation.z -= spinStep;
-      }
+      if (spinGrp) spinGrp.rotation.z -= spinStep;
 
-      const cornerChassisY = 0.56 + heave + c.x * pitch;
-      const wheelTopY = WHEEL_RADIUS + hop + 0.02;
+      const cornerChassisY = 0.56 + heave + c.x * pitch - c.z * roll;
+      const wheelTopY = DEFAULT_WHEEL_RADIUS + hop + 0.02;
       const springLen = Math.max(0.14, cornerChassisY - wheelTopY);
-
       const springMesh = springRefs.current[idx];
       if (springMesh) {
         springMesh.position.y = wheelTopY;
         springMesh.scale.y = springLen;
       }
       const rodMesh = rodRefs.current[idx];
-      if (rodMesh) {
-        rodMesh.position.y = wheelTopY + springLen * 0.5;
-      }
-      const brakeMat = brakeMatRefs.current[idx];
-      if (brakeMat) {
-        brakeMat.emissiveIntensity = 1.6 + Math.abs(hop) * 45.0;
-      }
+      if (rodMesh) rodMesh.position.y = wheelTopY + springLen * 0.5;
     });
   });
 
-  const spokes = useMemo(() => Array.from({ length: 10 }, (_, i) => (i / 10) * Math.PI * 2), []);
-
   return (
     <group>
-      {/* Sprung Hypercar Body */}
+      <group ref={ghostRef} visible={showRawGhost} position={[0, 0, 0.02]}>
+        <lineSegments geometry={bodyEdgesGeo}>
+          <lineBasicMaterial color="#f59e0b" transparent opacity={0.42} />
+        </lineSegments>
+      </group>
       <group ref={chassisRef}>
         <mesh geometry={bodyGeo} material={bodyMat} castShadow receiveShadow />
         <lineSegments geometry={bodyEdgesGeo}>
           <lineBasicMaterial color="#22d3ee" transparent opacity={0.35} />
         </lineSegments>
-
-        {/* Canopy Tint */}
-        <mesh position={[-0.06, 0.88, 0]} castShadow>
-          <boxGeometry args={[1.15, 0.2, 1.18]} />
-          <meshPhysicalMaterial
-            color="#020617"
-            transmission={0.45}
-            roughness={0.08}
-            ior={1.5}
-            transparent
-            opacity={xrayMode ? 0.25 : 0.72}
-          />
-        </mesh>
-
-        {/* Front Splitter */}
-        <mesh position={[1.98, 0.2, 0]} castShadow>
-          <boxGeometry args={[0.42, 0.04, 1.88]} />
-          <meshStandardMaterial color="#0f172a" roughness={0.35} metalness={0.6} />
-        </mesh>
-
-        {/* Rear Diffuser */}
-        <mesh position={[-2.02, 0.24, 0]} castShadow>
-          <boxGeometry args={[0.35, 0.12, 1.8]} />
-          <meshStandardMaterial color="#0f172a" roughness={0.4} metalness={0.7} />
-        </mesh>
-
-        {/* Rear Wing */}
-        <group position={[-1.92, 0.94, 0]}>
-          <mesh castShadow>
-            <boxGeometry args={[0.34, 0.04, 1.92]} />
-            <meshStandardMaterial color="#0f172a" roughness={0.25} metalness={0.7} />
-          </mesh>
-          <mesh position={[0.04, -0.18, 0.42]}>
-            <boxGeometry args={[0.08, 0.34, 0.04]} />
-            <meshStandardMaterial color="#1e293b" metalness={0.8} roughness={0.3} />
-          </mesh>
-          <mesh position={[0.04, -0.18, -0.42]}>
-            <boxGeometry args={[0.08, 0.34, 0.04]} />
-            <meshStandardMaterial color="#1e293b" metalness={0.8} roughness={0.3} />
-          </mesh>
-        </group>
-
-        {/* Headlight & Taillight Emissive Strips */}
-        <mesh position={[2.06, 0.43, 0.58]}>
-          <boxGeometry args={[0.08, 0.04, 0.36]} />
-          <meshStandardMaterial color="#e0f2fe" emissive="#38bdf8" emissiveIntensity={2.2} />
-        </mesh>
-        <mesh position={[2.06, 0.43, -0.58]}>
-          <boxGeometry args={[0.08, 0.04, 0.36]} />
-          <meshStandardMaterial color="#e0f2fe" emissive="#38bdf8" emissiveIntensity={2.2} />
-        </mesh>
-        <mesh position={[-2.08, 0.48, 0]}>
-          <boxGeometry args={[0.05, 0.04, 1.5]} />
-          <meshStandardMaterial color="#ff3b30" emissive="#ff3b30" emissiveIntensity={2.0} />
-        </mesh>
       </group>
-
-      {/* 4 Suspension Corners + Wheels + Internals */}
-      {CORNERS.map((c, idx) => (
+      {DEFAULT_CORNERS.map((c, idx) => (
         <group key={c.id}>
-          {/* Coil Spring */}
           <mesh
             ref={(el) => {
               springRefs.current[idx] = el;
@@ -270,20 +634,10 @@ export default function XRayHypercar({
           >
             <meshStandardMaterial color="#e2e8f0" metalness={0.85} roughness={0.2} />
           </mesh>
-
-          {/* Damper Outer Tube (colored by damping preset) */}
           <mesh position={[c.x - 0.08, 0.5, c.z * 0.72]}>
             <cylinderGeometry args={[0.028, 0.028, 0.22, 12]} />
-            <meshStandardMaterial
-              color={damperColor}
-              emissive={damperColor}
-              emissiveIntensity={0.45}
-              metalness={0.6}
-              roughness={0.25}
-            />
+            <meshStandardMaterial color={damperColor} emissive={damperColor} emissiveIntensity={0.45} />
           </mesh>
-
-          {/* Damper Sliding Rod */}
           <mesh
             ref={(el) => {
               rodRefs.current[idx] = el;
@@ -293,75 +647,36 @@ export default function XRayHypercar({
             <cylinderGeometry args={[0.013, 0.013, 0.24, 10]} />
             <meshStandardMaterial color="#cbd5e1" metalness={0.9} roughness={0.15} />
           </mesh>
-
-          {/* Upper & Lower Control Arms */}
-          <mesh position={[c.x, 0.41, c.z * 0.56]} rotation={[c.side * 0.08, 0, 0]}>
-            <boxGeometry args={[0.09, 0.022, 0.44]} />
-            <meshStandardMaterial color="#475569" metalness={0.7} roughness={0.35} />
-          </mesh>
-          <mesh position={[c.x, 0.29, c.z * 0.56]} rotation={[-c.side * 0.05, 0, 0]}>
-            <boxGeometry args={[0.11, 0.026, 0.48]} />
-            <meshStandardMaterial color="#334155" metalness={0.7} roughness={0.35} />
-          </mesh>
-
-          {/* Wheel & Glowing Brake Disc */}
           <group
             ref={(el) => {
               wheelRefs.current[idx] = el;
             }}
-            position={[c.x, WHEEL_RADIUS, c.z]}
+            position={[c.x, DEFAULT_WHEEL_RADIUS, c.z]}
           >
-            {/* Brake Caliper */}
-            <mesh position={[-0.14, 0.05, -c.side * 0.03]}>
-              <boxGeometry args={[0.09, 0.13, 0.08]} />
-              <meshStandardMaterial color="#ff3b30" metalness={0.5} roughness={0.3} />
-            </mesh>
-
-            {/* Spinning Assembly */}
             <group
               ref={(el) => {
                 spinRefs.current[idx] = el;
               }}
             >
-              {/* Tyre */}
               <mesh rotation={[Math.PI / 2, 0, 0]} castShadow>
-                <cylinderGeometry args={[WHEEL_RADIUS, WHEEL_RADIUS, 0.24, 28]} />
-                <meshStandardMaterial color="#0f172a" roughness={0.85} metalness={0.05} />
-              </mesh>
-              {/* Alloy Rim Barrel */}
-              <mesh rotation={[Math.PI / 2, 0, 0]}>
-                <cylinderGeometry args={[0.21, 0.21, 0.246, 24]} />
-                <meshStandardMaterial color="#94a3b8" metalness={0.88} roughness={0.2} />
-              </mesh>
-              {/* 10 Spokes */}
-              {spokes.map((ang, sIdx) => (
-                <mesh
-                  key={sIdx}
-                  position={[Math.cos(ang) * 0.1, Math.sin(ang) * 0.1, c.side * 0.11]}
-                  rotation={[0, 0, ang]}
-                >
-                  <boxGeometry args={[0.19, 0.02, 0.02]} />
-                  <meshStandardMaterial color="#e2e8f0" metalness={0.9} roughness={0.18} />
-                </mesh>
-              ))}
-              {/* Glowing Red Brake Disc */}
-              <mesh rotation={[Math.PI / 2, 0, 0]} position={[0, 0, -c.side * 0.03]}>
-                <cylinderGeometry args={[0.165, 0.165, 0.024, 24]} />
-                <meshStandardMaterial
-                  ref={(el) => {
-                    brakeMatRefs.current[idx] = el;
-                  }}
-                  color="#7f1d1d"
-                  emissive="#ff3b30"
-                  emissiveIntensity={2.0}
-                  metalness={0.6}
-                  roughness={0.3}
-                />
+                <cylinderGeometry args={[DEFAULT_WHEEL_RADIUS, DEFAULT_WHEEL_RADIUS, 0.24, 24]} />
+                <meshStandardMaterial color="#0f172a" roughness={0.85} />
               </mesh>
             </group>
           </group>
         </group>
       ))}
     </group>
+  );
+}
+
+export default function XRayHypercar(props: XRayHypercarProps) {
+  const fallback = <ProceduralHypercarFallback {...props} />;
+  return (
+    <GlbErrorBoundary fallback={fallback}>
+      <Suspense fallback={fallback}>
+        <GlbHypercar {...props} />
+      </Suspense>
+    </GlbErrorBoundary>
   );
 }

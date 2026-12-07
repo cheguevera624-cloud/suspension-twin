@@ -97,6 +97,27 @@ export function weightedRms(accel: ArrayLike<number>, fs: number = 1000.0): numb
   return Math.sqrt(sumSq / Math.max(awSig.length, 1));
 }
 
+export function slidingWindowWeightedRms(
+  accel: ArrayLike<number>,
+  fs: number = 1000.0,
+  windowS: number = 2.0
+): Float64Array {
+  const awSig = applyWkFilter(accel, fs);
+  const n = awSig.length;
+  const out = new Float64Array(n);
+  const winLen = Math.max(1, Math.round(fs * windowS));
+  let runSq = 0.0;
+  for (let i = 0; i < n; i++) {
+    runSq += awSig[i] * awSig[i];
+    if (i >= winLen) {
+      runSq -= awSig[i - winLen] * awSig[i - winLen];
+    }
+    const count = Math.min(i + 1, winLen);
+    out[i] = Math.sqrt(Math.max(0.0, runSq) / count);
+  }
+  return out;
+}
+
 export function comfortClass(aw: number): string {
   const t = SIM_CONFIG.comfortThresholds;
   if (aw < t.notUncomfortableMax) return "not uncomfortable";

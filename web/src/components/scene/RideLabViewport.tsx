@@ -1,26 +1,78 @@
 import React, { useRef } from "react";
 import { Canvas, useFrame } from "@react-three/fiber";
-import { Eye } from "lucide-react";
+import { Eye, Ghost } from "lucide-react";
 import * as THREE from "three";
-import type { ScenarioMeta } from "../../api/client";
+import type { PlaybackResponse, ScenarioMeta } from "../../api/client";
+import {
+  buildVehicleStateAtTime,
+  type LiveOrPlaybackData,
+  type RawGhostState,
+} from "../../sim/interpolation";
 import { useRideLabStore } from "../../store/useRideLabStore";
+import type { VehicleState } from "../../types/vehicleState";
 import CameraRig from "./CameraRig";
 import RoadEnvironment from "./RoadEnvironment";
 import XRayHypercar from "./XRayHypercar";
 
-function FpsMonitor() {
+interface SimulationDriverProps {
+  series: LiveOrPlaybackData | PlaybackResponse | null;
+  speedKmh: number;
+  awFallback: number;
+  supported: boolean;
+  vehicleStateRef: React.MutableRefObject<VehicleState>;
+  ghostStateRef: React.MutableRefObject<RawGhostState>;
+}
+
+function SimulationDriver({
+  series,
+  speedKmh,
+  awFallback,
+  supported,
+  vehicleStateRef,
+  ghostStateRef,
+}: SimulationDriverProps) {
   const setFps = useRideLabStore((s) => s.setFps);
   const frames = useRef(0);
   const elapsed = useRef(0);
+  const uiSyncElapsed = useRef(0);
 
   useFrame((_, delta) => {
+    const dt = Math.min(delta, 0.05);
+    const state = useRideLabStore.getState();
+
+    // FPS counter
     frames.current += 1;
-    elapsed.current += delta;
+    elapsed.current += dt;
     if (elapsed.current >= 0.5) {
       setFps(Math.round(frames.current / elapsed.current));
       frames.current = 0;
       elapsed.current = 0;
     }
+
+    // Advance playbackTime when playing
+    let curT = state.playbackTime;
+    if (state.playing) {
+      const dur = Math.max(state.playbackDuration, 0.5);
+      curT = (curT + dt * state.speed) % dur;
+      uiSyncElapsed.current += dt;
+      if (uiSyncElapsed.current >= 0.04) {
+        state.setPlaybackTime(curT);
+        uiSyncElapsed.current = 0;
+      } else {
+        // Keep store synced smoothly without spamming React every single frame
+        useRideLabStore.setState({ playbackTime: curT });
+      }
+    }
+
+    const { vehicle, ghost } = buildVehicleStateAtTime(
+      series,
+      curT,
+      speedKmh,
+      awFallback,
+      supported
+    );
+    vehicleStateRef.current = vehicle;
+    ghostStateRef.current = ghost;
   });
 
   return null;
@@ -28,10 +80,17 @@ function FpsMonitor() {
 
 interface RideLabViewportProps {
   activeScenario?: ScenarioMeta;
+  series: LiveOrPlaybackData | PlaybackResponse | null;
   awLive?: number;
+  supported?: boolean;
 }
 
-export default function RideLabViewport({ activeScenario, awLive }: RideLabViewportProps) {
+export default function RideLabViewport({
+  activeScenario,
+  series,
+  awLive,
+  supported = true,
+}: RideLabViewportProps) {
   const {
     mode,
     sliders,
@@ -43,6 +102,8 @@ export default function RideLabViewport({ activeScenario, awLive }: RideLabViewp
     selectedDamping,
     xrayMode,
     toggleXrayMode,
+    showRawGhost,
+    toggleShowRawGhost,
     playing,
   } = useRideLabStore();
 
@@ -54,6 +115,27 @@ export default function RideLabViewport({ activeScenario, awLive }: RideLabViewp
     awLive ?? (mode === "playback" && activeScenario ? activeScenario.aw_true : 0.42);
   const dampingReadout =
     mode === "playback" && activeScenario ? activeScenario.damping_setting : selectedDamping;
+
+  const vehicleStateRef = useRef<VehicleState>({
+    heave: 0,
+    pitch: 0,
+    roll: 0,
+    wheelHop: [0, 0, 0, 0],
+    springLength: [0.34, 0.34, 0.34, 0.34],
+    damperVelocity: [0, 0, 0, 0],
+    vehicleSpeed: speedReadout,
+    aw: awReadout,
+    supported,
+    sigma: 0.005,
+    isDropout: false,
+    isAnomaly: false,
+  });
+
+  const ghostStateRef = useRef<RawGhostState>({
+    heave: 0,
+    wheelHop: 0,
+    isDropout: false,
+  });
 
   return (
     <section
@@ -77,7 +159,21 @@ export default function RideLabViewport({ activeScenario, awLive }: RideLabViewp
       </div>
 
       {/* Top-right HUD */}
-      <div className="absolute top-3 right-3 flex items-center gap-2 z-10">
+      <div className="absolute top-3 right-3 flex flex-wrap items-center gap-2 z-10">
+        {mode === "playback" && (
+          <button
+            type="button"
+            onClick={toggleShowRawGhost}
+            aria-label="Toggle raw ghost car"
+            aria-pressed={showRawGhost}
+            className={`rl-panel px-2.5 py-1 text-[11px] font-mono flex items-center gap-1.5 transition ${
+              showRawGhost ? "border-amberSensor/60 text-amberSensor" : "text-[var(--rl-muted)]"
+            }`}
+          >
+            <Ghost className="h-3.5 w-3.5" />
+            <span>Show raw ghost</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={toggleXrayMode}
@@ -100,7 +196,6 @@ export default function RideLabViewport({ activeScenario, awLive }: RideLabViewp
         </div>
       </div>
 
-      {/* Explicit 100% height container for R3F Canvas */}
       <div className="w-full h-full">
         <Canvas
           dpr={[1, 2]}
@@ -113,7 +208,14 @@ export default function RideLabViewport({ activeScenario, awLive }: RideLabViewp
           }}
           style={{ width: "100%", height: "100%", display: "block" }}
         >
-          <FpsMonitor />
+          <SimulationDriver
+            series={series}
+            speedKmh={speedReadout}
+            awFallback={awReadout}
+            supported={supported}
+            vehicleStateRef={vehicleStateRef}
+            ghostStateRef={ghostStateRef}
+          />
           <RoadEnvironment
             theme={theme}
             quality={quality}
@@ -121,19 +223,20 @@ export default function RideLabViewport({ activeScenario, awLive }: RideLabViewp
             playing={playing}
           />
           <XRayHypercar
-            speedKmh={speedReadout}
+            vehicleStateRef={vehicleStateRef}
+            ghostStateRef={ghostStateRef}
             selectedDamping={dampingReadout}
             xrayMode={xrayMode}
+            showRawGhost={mode === "playback" && showRawGhost}
             playing={playing}
-            aw={awReadout}
+            quality={quality}
           />
           <CameraRig preset={cameraPreset} />
         </Canvas>
       </div>
 
-      {/* Bottom-left subtle hint */}
       <div className="absolute bottom-3 left-3 rl-panel px-2.5 py-1 text-[11px] text-[var(--rl-muted)] pointer-events-none z-10">
-        Drag to orbit · Scroll to zoom · {xrayMode ? "X-ray 25% shell" : "Solid glass shell"}
+        Cyan = Fused Twin · Amber Wireframe = Raw Ghost · Ring = Kalman σ
       </div>
     </section>
   );

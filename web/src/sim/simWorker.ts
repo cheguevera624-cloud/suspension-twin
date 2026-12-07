@@ -2,7 +2,7 @@ import { SIM_CONFIG, type DampingSetting, type RoadClass } from "./config.ts";
 import { generateIso8608Profile, injectRoadEvent, type RoadEventType } from "./road.ts";
 import { buildQuarterCarParams, simulateQuarterCarRK4 } from "./quarterCar.ts";
 import { buildHalfCarParams, simulateHalfCarRK4 } from "./halfCar.ts";
-import { comfortClass, weightedRms } from "./iso2631.ts";
+import { comfortClass, slidingWindowWeightedRms, weightedRms } from "./iso2631.ts";
 
 export interface WorkerRequest {
   requestId: number;
@@ -73,6 +73,7 @@ self.onmessage = (e: MessageEvent<WorkerRequest>) => {
     roadElev = sim.roadElevationM;
   }
 
+  const slidingAw = slidingWindowWeightedRms(bodyAcc, SIM_CONFIG.sampleRateHz, 2.0);
   const nOut = Math.floor(timeS.length / step);
   const time_s = new Array<number>(nOut);
   const fused_body_acc = new Array<number>(nOut);
@@ -81,7 +82,9 @@ self.onmessage = (e: MessageEvent<WorkerRequest>) => {
   const fused_wheel_disp = new Array<number>(nOut);
   const fused_rear_wheel_disp = zUr ? new Array<number>(nOut) : undefined;
   const fused_pitch_rad = thetaRad ? new Array<number>(nOut) : undefined;
+  const fused_roll_rad = new Array<number>(nOut);
   const fused_road_elevation = new Array<number>(nOut);
+  const fused_aw = new Array<number>(nOut);
 
   for (let i = 0; i < nOut; i++) {
     const k = i * step;
@@ -92,7 +95,11 @@ self.onmessage = (e: MessageEvent<WorkerRequest>) => {
     fused_wheel_disp[i] = zUf[k];
     if (fused_rear_wheel_disp && zUr) fused_rear_wheel_disp[i] = zUr[k];
     if (fused_pitch_rad && thetaRad) fused_pitch_rad[i] = thetaRad[k];
+    // Left/right road cross-slope offset induces subtle roll
+    const kPrev = Math.max(0, k - 35);
+    fused_roll_rad[i] = (roadElev[k] - roadElev[kPrev]) * 0.45;
     fused_road_elevation[i] = roadElev[k];
+    fused_aw[i] = slidingAw[k];
   }
 
   self.postMessage({
@@ -107,7 +114,9 @@ self.onmessage = (e: MessageEvent<WorkerRequest>) => {
       fused_wheel_disp,
       fused_rear_wheel_disp,
       fused_pitch_rad,
+      fused_roll_rad,
       fused_road_elevation,
+      fused_aw,
     },
   });
 };

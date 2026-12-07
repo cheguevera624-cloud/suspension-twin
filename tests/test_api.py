@@ -42,10 +42,14 @@ def test_get_playback_5s_at_100hz_and_404() -> None:
         "fused_road_std",
         "true_road_elevation",
         "twin_body_acc",
+        "dropout_mask",
+        "anomaly_mask",
     ]
     for k in expected_keys:
         assert k in body
         assert len(body[k]) == 500
+    assert all(isinstance(v, bool) for v in body["dropout_mask"])
+    assert all(isinstance(v, bool) for v in body["anomaly_mask"])
 
     resp_404 = client.get("/playback/does_not_exist")
     assert resp_404.status_code == 404

@@ -215,14 +215,27 @@ def get_playback(scenario_id: str) -> dict[str, Any]:
     t_fused = fused_df["time_s"].to_numpy()
     t_raw = raw_df["time_s"].to_numpy()
 
+    raw_b_100 = meas_b["body_acc"].to_numpy()[idx_mb]
+    raw_s_100 = meas_s["suspension_travel"].to_numpy()[idx_ms]
+    dropout_mask = (
+        ~np.isfinite(raw_b_100)
+        | ~np.isfinite(raw_s_100)
+        | ~proc_df["mask_body_acc"].to_numpy()[idx_proc].astype(bool)
+        | ~proc_df["mask_suspension_travel"].to_numpy()[idx_proc].astype(bool)
+    )
+    anomaly_mask = (
+        proc_df["anomaly_flag_body_acc"].to_numpy()[idx_proc].astype(bool)
+        | proc_df["anomaly_flag_suspension_travel"].to_numpy()[idx_proc].astype(bool)
+    )
+
     return {
         "scenario_id": scenario_id,
         "sample_rate_hz": fs_out,
         "time_s": _to_json_list(t_100),
-        "raw_body_acc": _to_json_list(meas_b["body_acc"].to_numpy()[idx_mb]),
+        "raw_body_acc": _to_json_list(raw_b_100),
         "processed_body_acc": _to_json_list(proc_df["body_acc"].to_numpy()[idx_proc]),
         "fused_body_acc": _to_json_list(_interp_col(t_fused, fused_df["body_acc_est"].to_numpy())),
-        "raw_suspension_travel": _to_json_list(meas_s["suspension_travel"].to_numpy()[idx_ms]),
+        "raw_suspension_travel": _to_json_list(raw_s_100),
         "processed_suspension_travel": _to_json_list(
             proc_df["suspension_travel"].to_numpy()[idx_proc]
         ),
@@ -239,6 +252,8 @@ def get_playback(scenario_id: str) -> dict[str, Any]:
         "twin_body_acc": _to_json_list(
             _interp_col(twin_df["time_s"].to_numpy(), twin_df["body_acc_m_s2"].to_numpy())
         ),
+        "dropout_mask": [bool(v) for v in dropout_mask],
+        "anomaly_mask": [bool(v) for v in anomaly_mask],
     }
 
 
