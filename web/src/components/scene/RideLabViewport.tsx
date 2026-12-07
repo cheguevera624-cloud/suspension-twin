@@ -1,6 +1,7 @@
-import React, { useRef } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useProgress } from "@react-three/drei";
 import { Canvas, useFrame } from "@react-three/fiber";
-import { ArrowUpDown, Eye, Ghost } from "lucide-react";
+import { ArrowUpDown, ExternalLink, Eye, Ghost } from "lucide-react";
 import * as THREE from "three";
 import type { PlaybackResponse, ScenarioMeta } from "../../api/client";
 import { usePrefersReducedMotion } from "../../hooks/usePrefersReducedMotion";
@@ -16,6 +17,41 @@ import MotionEffects from "./MotionEffects";
 import PostProcessingEffects from "./PostProcessingEffects";
 import RoadEnvironment from "./RoadEnvironment";
 import XRayHypercar from "./XRayHypercar";
+
+function isWebGLAvailable(): boolean {
+  if (typeof document === "undefined") return false;
+  try {
+    const canvas = document.createElement("canvas");
+    return Boolean(
+      window.WebGLRenderingContext &&
+        (canvas.getContext("webgl2") || canvas.getContext("webgl"))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function LoadingOverlay() {
+  const { active, progress } = useProgress();
+  if (!active) return null;
+  return (
+    <div
+      className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-[#0b1220]/90 backdrop-blur-sm gap-3"
+      role="status"
+      aria-live="polite"
+    >
+      <div className="text-xs font-mono text-cyanTwin tracking-wider uppercase">
+        Loading Ride Lab 3D Assets… {Math.round(progress)}%
+      </div>
+      <div className="w-56 h-1.5 rounded-full bg-slate-800 overflow-hidden">
+        <div
+          className="h-full bg-cyanTwin transition-all duration-150"
+          style={{ width: `${Math.min(100, Math.max(5, progress))}%` }}
+        />
+      </div>
+    </div>
+  );
+}
 
 interface SimulationDriverProps {
   series: LiveOrPlaybackData | PlaybackResponse | null;
@@ -83,6 +119,8 @@ interface RideLabViewportProps {
   series: LiveOrPlaybackData | PlaybackResponse | null;
   awLive?: number;
   supported?: boolean;
+  introActive?: boolean;
+  onIntroComplete?: () => void;
 }
 
 export default function RideLabViewport({
@@ -90,6 +128,8 @@ export default function RideLabViewport({
   series,
   awLive,
   supported = true,
+  introActive = false,
+  onIntroComplete,
 }: RideLabViewportProps) {
   const {
     mode,
@@ -111,13 +151,21 @@ export default function RideLabViewport({
   } = useRideLabStore();
 
   const reducedMotion = usePrefersReducedMotion();
+  const webglSupported = useMemo(() => isWebGLAvailable(), []);
+  const [contextLost, setContextLost] = useState(false);
+
+  useEffect(() => {
+    if (!webglSupported) {
+      onIntroComplete?.();
+    }
+  }, [webglSupported, onIntroComplete]);
 
   const speedReadout =
     mode === "playback" && activeScenario ? activeScenario.speed_kmh : sliders.speedKmh;
   const roadReadout =
     mode === "playback" && activeScenario ? activeScenario.road_class : sliders.roadClass;
   const awReadout =
-    awLive ?? (mode === "playback" && activeScenario ? activeScenario.aw_true : 0.42);
+    awLive ?? (mode === "playback" && activeScenario ? activeScenario.aw_true : 0);
   const dampingReadout =
     mode === "playback" && activeScenario ? activeScenario.damping_setting : selectedDamping;
 
@@ -142,11 +190,37 @@ export default function RideLabViewport({
     isDropout: false,
   });
 
+  if (!webglSupported || contextLost) {
+    return (
+      <section
+        aria-label="3D Ride Lab Viewport Fallback"
+        className="rl-panel relative w-full h-full min-h-[380px] flex-1 flex flex-col items-center justify-center p-6 text-center gap-3"
+      >
+        <div className="text-sm font-semibold">WebGL 3D Viewport Unavailable</div>
+        <p className="text-xs text-[var(--rl-muted)] max-w-md">
+          Your browser or GPU environment does not support WebGL2/WebGL. The telemetry, comfort
+          predictions, and uPlot charts remain active, or you can open the Streamlit dashboard.
+        </p>
+        <a
+          href="http://localhost:8501"
+          target="_blank"
+          rel="noreferrer"
+          className="px-3 py-1.5 rounded-lg bg-cyanTwin text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5"
+        >
+          Open Streamlit Dashboard
+          <ExternalLink className="h-3.5 w-3.5" />
+        </a>
+      </section>
+    );
+  }
+
   return (
     <section
       aria-label="3D Ride Lab Viewport"
       className="rl-panel relative w-full h-full min-h-[380px] flex-1 overflow-hidden"
     >
+      <LoadingOverlay />
+
       {/* Top-left HUD */}
       <div className="absolute top-3 left-3 flex flex-wrap items-center gap-2 z-10 pointer-events-none">
         <div className="rl-panel px-3 py-1.5 flex items-center gap-2 text-xs">
@@ -223,6 +297,12 @@ export default function RideLabViewport({
             toneMapping: THREE.ACESFilmicToneMapping,
             outputColorSpace: THREE.SRGBColorSpace,
           }}
+          onCreated={({ gl }) => {
+            gl.domElement.addEventListener("webglcontextlost", (e) => {
+              e.preventDefault();
+              setContextLost(true);
+            });
+          }}
           style={{ width: "100%", height: "100%", display: "block" }}
         >
           <SimulationDriver
@@ -261,6 +341,8 @@ export default function RideLabViewport({
             vehicleStateRef={vehicleStateRef}
             eventNonce={eventNonce}
             reducedMotion={reducedMotion}
+            introActive={introActive}
+            onIntroComplete={onIntroComplete}
           />
           <PostProcessingEffects
             quality={quality}
@@ -271,7 +353,9 @@ export default function RideLabViewport({
       </div>
 
       <div className="absolute bottom-3 left-3 rl-panel px-2.5 py-1 text-[11px] text-[var(--rl-muted)] pointer-events-none z-10">
-        Cyan = Fused Twin · Amber Wireframe = Raw Ghost · Ring = Kalman σ
+        {introActive
+          ? "Intro flying in… click or press any key to skip"
+          : "Cyan = Fused Twin · Amber Wireframe = Raw Ghost · Ring = Kalman σ"}
       </div>
     </section>
   );

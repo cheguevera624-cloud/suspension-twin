@@ -151,18 +151,41 @@ npx vercel --prod
 
 ## Ride Lab Web App (`web/`)
 
-Interactive React + Vite + TypeScript frontend for the Suspension Digital Twin, with Dark and Studio White themes, Zustand state management, typed FastAPI client (`VITE_API_URL`, default `http://127.0.0.1:8000`), and responsive desktop/mobile layout.
+Interactive React + Vite + TypeScript frontend for the Suspension Digital Twin, featuring a translucent X-ray hypercar (`web/public/models/car.glb`), Dark and Studio White themes, Zustand state management, typed FastAPI client (`VITE_API_URL`, default `http://127.0.0.1:8000`), a 1 kHz Web Worker quarter/half-car solver, Framer Motion comfort gauge, and synced uPlot time-series charts.
 
+### Run Backend & Frontend
 ```bash
+# 1. Start FastAPI backend
+.venv\Scripts\python.exe -m uvicorn src.api.main:app --host 127.0.0.1 --port 8000
+
+# 2. Start Ride Lab frontend
 cd web
 npm install
 npm run dev
 ```
 
-Build check:
+Build & test checks:
 ```bash
 npm --prefix web run build
+npm --prefix web test
 ```
+
+### Architecture
+```mermaid
+flowchart LR
+  API["FastAPI (src/api/main.py)\n/scenarios, /playback, /predict, /recommend, /validation"] --> Client["Typed API Client\n(web/src/api/client.ts)"]
+  Worker["1 kHz RK4 Web Worker\n(simWorker.ts + ISO 2631 Wk)"] --> Store["Zustand Store\n(useRideLabStore.ts)"]
+  Client --> Store
+  Store --> Scene["R3F 3D Scene\n(XRayHypercar + MotionEffects + Postprocessing)"]
+  Store --> Viz["uPlot Synced Charts,\nComfort Gauge, SHAP & Recommender"]
+```
+
+### 3D Asset & License Credit
+- **Model location**: `web/public/models/car.glb` (with procedural X-ray hypercar fallback if removed).
+- **Credit**: Ferrari 458 model by **vicent091036**, licensed under **CC-BY 4.0**, via `three.js` examples.
+
+### Ride Lab Screenshot (`docs/`)
+![Ride Lab 3D Digital Twin](docs/ride_lab_dark.png)
 
 ## Coding Rules
 - Python 3.11+, type hints, docstrings on every function

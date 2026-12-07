@@ -314,6 +314,14 @@ function GlbHypercar({
   }, [gltf]);
 
   useEffect(() => {
+    return () => {
+      paintMaterials.forEach((m) => m.dispose());
+      glassMaterials.forEach((m) => m.dispose());
+      brakeMaterials.forEach((m) => m.dispose());
+    };
+  }, [paintMaterials, glassMaterials, brakeMaterials]);
+
+  useEffect(() => {
     console.info("[Ride Lab] Loaded car.glb detected nodes:", detectedNodes);
     console.info(
       "[Ride Lab] Split wheel groups:",

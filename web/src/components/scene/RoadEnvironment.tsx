@@ -141,22 +141,30 @@ export default function RoadEnvironment({
       />
       <directionalLight position={[-6, 3, -5]} intensity={0.9} color="#22d3ee" />
 
-      {/* Reflective Studio / Night Floor */}
+      {/* Reflective Studio / Night Floor (disabled in Low quality for max FPS) */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.004, 0]} receiveShadow>
         <planeGeometry args={[90, 90]} />
-        <MeshReflectorMaterial
-          blur={[240, 80]}
-          resolution={quality === "high" ? 512 : 256}
-          mixBlur={1}
-          mixStrength={quality === "high" ? 1.15 : 0.35}
-          roughness={isDark ? 0.45 : 0.35}
-          depthScale={0.4}
-          minDepthThreshold={0.4}
-          maxDepthThreshold={1.4}
-          color={isDark ? "#0d1628" : "#dce3ed"}
-          metalness={0.35}
-          mirror={quality === "high" ? 0.45 : 0.12}
-        />
+        {quality === "high" ? (
+          <MeshReflectorMaterial
+            blur={[240, 80]}
+            resolution={512}
+            mixBlur={1}
+            mixStrength={1.15}
+            roughness={isDark ? 0.45 : 0.35}
+            depthScale={0.4}
+            minDepthThreshold={0.4}
+            maxDepthThreshold={1.4}
+            color={isDark ? "#0d1628" : "#dce3ed"}
+            metalness={0.35}
+            mirror={0.45}
+          />
+        ) : (
+          <meshStandardMaterial
+            color={isDark ? "#0d1628" : "#dce3ed"}
+            roughness={0.65}
+            metalness={0.15}
+          />
+        )}
       </mesh>
 
       <Grid

@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
+import gsap from "gsap";
 import { AlertTriangle, RefreshCw, WifiOff } from "lucide-react";
 import {
   fetchPlayback,
@@ -13,11 +14,13 @@ import {
 } from "./api/client";
 import TopBar from "./components/layout/TopBar";
 import LeftControlsPanel from "./components/layout/LeftControlsPanel";
-import RideLabViewport from "./components/scene/RideLabViewport";
 import RightAnalyticsPanel from "./components/layout/RightAnalyticsPanel";
 import TimelineBar from "./components/layout/TimelineBar";
+import { usePrefersReducedMotion } from "./hooks/usePrefersReducedMotion";
 import type { LiveOrPlaybackData } from "./sim/interpolation";
 import { useRideLabStore } from "./store/useRideLabStore";
+
+const RideLabViewport = lazy(() => import("./components/scene/RideLabViewport"));
 
 export default function App() {
   const {
@@ -50,6 +53,43 @@ export default function App() {
   const [loadingPredict, setLoadingPredict] = useState<boolean>(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState<number>(0);
+
+  const reducedMotion = usePrefersReducedMotion();
+  const [introActive, setIntroActive] = useState<boolean>(() => !reducedMotion);
+  const leftWrapRef = useRef<HTMLDivElement | null>(null);
+  const rightWrapRef = useRef<HTMLDivElement | null>(null);
+
+  const skipIntro = useCallback(() => {
+    setIntroActive(false);
+  }, []);
+
+  useEffect(() => {
+    if (!introActive || reducedMotion) return;
+    const onSkip = () => setIntroActive(false);
+    window.addEventListener("pointerdown", onSkip, { once: true });
+    window.addEventListener("keydown", onSkip, { once: true });
+
+    const ctx = gsap.context(() => {
+      if (leftWrapRef.current) {
+        gsap.from(leftWrapRef.current, { x: -24, opacity: 0, duration: 0.7, ease: "power2.out" });
+      }
+      if (rightWrapRef.current) {
+        gsap.from(rightWrapRef.current, {
+          x: 24,
+          opacity: 0,
+          duration: 0.7,
+          delay: 0.12,
+          ease: "power2.out",
+        });
+      }
+    });
+
+    return () => {
+      window.removeEventListener("pointerdown", onSkip);
+      window.removeEventListener("keydown", onSkip);
+      ctx.revert();
+    };
+  }, [introActive, reducedMotion]);
 
   const handleRetry = useCallback(() => {
     setRetryNonce((n) => n + 1);
@@ -260,18 +300,28 @@ export default function App() {
       </AnimatePresence>
 
       <main className="flex-1 min-h-0 flex flex-col lg:flex-row gap-2">
-        <div className="order-2 lg:order-1 flex">
+        <div ref={leftWrapRef} className="order-2 lg:order-1 flex">
           <LeftControlsPanel />
         </div>
         <div className="order-1 lg:order-2 flex-1 min-w-0 min-h-[360px] lg:h-full flex">
-          <RideLabViewport
-            activeScenario={activeScenario}
-            series={activeSeries}
-            awLive={awLive}
-            supported={supportedFlag}
-          />
+          <Suspense
+            fallback={
+              <div className="rl-panel flex-1 flex items-center justify-center text-xs font-mono text-cyanTwin">
+                Initializing 3D Ride Lab…
+              </div>
+            }
+          >
+            <RideLabViewport
+              activeScenario={activeScenario}
+              series={activeSeries}
+              awLive={awLive}
+              supported={supportedFlag}
+              introActive={introActive}
+              onIntroComplete={skipIntro}
+            />
+          </Suspense>
         </div>
-        <div className="order-3 lg:order-3 flex">
+        <div ref={rightWrapRef} className="order-3 lg:order-3 flex">
           <RightAnalyticsPanel
             prediction={prediction}
             recommendation={recommendation}
