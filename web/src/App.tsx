@@ -1,4 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import { AlertTriangle, RefreshCw, WifiOff } from "lucide-react";
 import {
   fetchPlayback,
   fetchScenarios,
@@ -47,6 +49,11 @@ export default function App() {
   const [recommendation, setRecommendation] = useState<RecommendResponse | null>(null);
   const [loadingPredict, setLoadingPredict] = useState<boolean>(false);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState<number>(0);
+
+  const handleRetry = useCallback(() => {
+    setRetryNonce((n) => n + 1);
+  }, []);
 
   // Load scenario list
   useEffect(() => {
@@ -69,7 +76,7 @@ export default function App() {
       })
       .finally(() => setLoadingScenarios(false));
     return () => ctrl.abort();
-  }, []);
+  }, [retryNonce]);
 
   // Fetch /playback/{scenarioId} in Playback mode
   useEffect(() => {
@@ -88,7 +95,7 @@ export default function App() {
         }
       });
     return () => ctrl.abort();
-  }, [mode, scenarioId, setPlaybackDuration]);
+  }, [mode, scenarioId, setPlaybackDuration, retryNonce]);
 
   // Spawn 1 kHz Web Worker for Live mode
   useEffect(() => {
@@ -108,7 +115,6 @@ export default function App() {
     return () => worker.terminate();
   }, [setPlaybackDuration]);
 
-  // Post Live simulation parameters whenever sliders, damping, or road event change
   useEffect(() => {
     if (!workerRef.current) return;
     workerReqIdRef.current += 1;
@@ -180,7 +186,7 @@ export default function App() {
         })
         .catch((err: unknown) => {
           if ((err as Error).name !== "AbortError") {
-            setApiError(err instanceof Error ? err.message : "API request failed.");
+            setApiError(err instanceof Error ? err.message : "Backend API unreachable.");
           }
         })
         .finally(() => setLoadingPredict(false));
@@ -190,7 +196,7 @@ export default function App() {
       window.clearTimeout(timer);
       ctrl.abort();
     };
-  }, [queryRoad, querySpeed, queryMass, queryDamping]);
+  }, [queryRoad, querySpeed, queryMass, queryDamping, retryNonce]);
 
   const activeSeries = mode === "live" ? liveSimData.playback : playbackData;
   const awLive =
@@ -198,6 +204,7 @@ export default function App() {
       ? liveSimData.aw
       : prediction?.aw_pred ?? activeScenario?.aw_true ?? 0.42;
   const supportedFlag = prediction ? prediction.supported : activeScenario?.supported ?? true;
+  const backendOffline = Boolean(scenarioError || apiError);
 
   return (
     <div className="min-h-screen lg:h-screen w-full flex flex-col gap-2 p-2 lg:overflow-hidden">
@@ -207,11 +214,56 @@ export default function App() {
         scenarioError={scenarioError}
       />
 
+      {/* Slide-down Backend Offline Banner */}
+      <AnimatePresence>
+        {backendOffline && (
+          <motion.div
+            initial={{ opacity: 0, y: -12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -12 }}
+            className="rl-panel border-amberSensor/40 bg-amberSensor/10 px-4 py-2 flex items-center justify-between gap-3 text-xs z-10"
+            role="status"
+          >
+            <span className="flex items-center gap-2 text-amberSensor font-medium">
+              <WifiOff className="h-4 w-4 shrink-0" />
+              Backend offline ({scenarioError || apiError}). Live browser 3D sim still runs.
+            </span>
+            <button
+              type="button"
+              onClick={handleRetry}
+              className="px-2.5 py-1 rounded-md bg-amberSensor text-slate-950 font-semibold inline-flex items-center gap-1 hover:opacity-90 transition shrink-0"
+            >
+              <RefreshCw className="h-3 w-3" />
+              Retry
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Slide-down OOD Unsupported Warning Banner */}
+      <AnimatePresence>
+        {prediction && !prediction.supported && (
+          <motion.div
+            initial={{ opacity: 0, y: -14 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -14 }}
+            className="rl-panel border-comfortRed/50 bg-comfortRed/15 px-4 py-2 flex items-center justify-between gap-3 text-xs text-comfortRed z-10"
+            role="alert"
+          >
+            <span className="flex items-center gap-2 font-medium">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              Unsupported operating condition (OOD Mahalanobis distance d² ={" "}
+              {prediction.maha_dist.toFixed(1)}). Conformal prediction is outside training support.
+            </span>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       <main className="flex-1 min-h-0 flex flex-col lg:flex-row gap-2">
         <div className="order-2 lg:order-1 flex">
           <LeftControlsPanel />
         </div>
-        <div className="order-1 lg:order-2 flex-1 min-w-0 min-h-[380px] lg:h-full flex">
+        <div className="order-1 lg:order-2 flex-1 min-w-0 min-h-[360px] lg:h-full flex">
           <RideLabViewport
             activeScenario={activeScenario}
             series={activeSeries}
@@ -225,6 +277,11 @@ export default function App() {
             recommendation={recommendation}
             loadingPredict={loadingPredict}
             apiError={apiError}
+            mode={mode}
+            recordedAw={activeScenario?.aw_true}
+            series={activeSeries}
+            scenarios={scenarios}
+            onRetry={handleRetry}
           />
         </div>
       </main>

@@ -47,7 +47,7 @@ export default function LeftControlsPanel() {
   }
 
   return (
-    <aside className="rl-panel p-4 flex flex-col gap-4 w-full lg:w-[300px] shrink-0 overflow-y-auto">
+    <aside className="rl-panel p-4 flex flex-col gap-4 w-full lg:w-[300px] shrink-0 overflow-y-auto rounded-t-2xl lg:rounded-[12px] max-h-[60vh] lg:max-h-none">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
           <SlidersHorizontal className="h-4 w-4 text-cyanTwin" />

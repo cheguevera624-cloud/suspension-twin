@@ -7,6 +7,8 @@ import ShapExplanation from "../ShapExplanation";
 interface ComfortGaugePanelProps {
   prediction: PredictResponse | null;
   loading: boolean;
+  mode: "playback" | "live";
+  recordedAw?: number;
 }
 
 const MAX_AW = 3.0;
@@ -34,8 +36,13 @@ function describeArc(cx: number, cy: number, r: number, startDeg: number, endDeg
   return `M ${start.x} ${start.y} A ${r} ${r} 0 ${largeArc} 1 ${end.x} ${end.y}`;
 }
 
-export default function ComfortGaugePanel({ prediction, loading }: ComfortGaugePanelProps) {
-  const awVal = prediction?.aw_pred ?? 0.42;
+export default function ComfortGaugePanel({
+  prediction,
+  loading,
+  mode,
+  recordedAw,
+}: ComfortGaugePanelProps) {
+  const awVal = prediction?.aw_pred ?? 0;
   const clampedNorm = Math.max(0, Math.min(1, awVal / MAX_AW));
   const springNorm = useSpring(clampedNorm, { stiffness: 120, damping: 18, mass: 0.8 });
   const needleRotate = useTransform(springNorm, [0, 1], [-90, 90]);
@@ -137,10 +144,27 @@ export default function ComfortGaugePanel({ prediction, loading }: ComfortGaugeP
             </motion.g>
           </svg>
 
-          <div className="flex flex-col items-center -mt-2">
-            <div className="text-2xl font-mono font-bold text-cyanTwin">
-              {prediction ? `${prediction.aw_pred.toFixed(3)} m/s²` : "—"}
-            </div>
+          <div className="flex flex-col items-center -mt-2 w-full">
+            {mode === "playback" && typeof recordedAw === "number" ? (
+              <div className="grid grid-cols-2 gap-3 w-full max-w-[260px] text-center">
+                <div className="rounded-lg bg-slate-500/10 px-2 py-1">
+                  <div className="text-[10px] uppercase text-[var(--rl-muted)]">Recorded aw</div>
+                  <div className="text-lg font-mono font-bold text-amberSensor">
+                    {recordedAw.toFixed(3)}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-cyanTwin/10 px-2 py-1">
+                  <div className="text-[10px] uppercase text-[var(--rl-muted)]">Predicted aw</div>
+                  <div className="text-lg font-mono font-bold text-cyanTwin">
+                    {prediction ? prediction.aw_pred.toFixed(3) : "—"}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="text-2xl font-mono font-bold text-cyanTwin">
+                {prediction ? `${prediction.aw_pred.toFixed(3)} m/s²` : "—"}
+              </div>
+            )}
             <AnimatePresence mode="wait">
               <motion.div
                 key={prediction?.comfort_class ?? "none"}

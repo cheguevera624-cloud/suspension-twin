@@ -221,18 +221,26 @@ export default function UPlotSyncedCharts({ series }: UPlotSyncedChartsProps) {
     { label: "Fused", stroke: "#22d3ee", width: 2 },
   ];
 
-  // 3. Road Estimate +/- 2 sigma (mm)
+  // 3. Road Estimate +/- 2 sigma (mm) — only show +/-2 sigma band when real Kalman fused_road_std is present
+  const hasSigma = Boolean(series.fused_road_std?.length);
   const roadMm = (series.fused_road_elevation ?? timeS.map(() => 0)).map((v) => v * 1000);
-  const stdMm = (series.fused_road_std ?? timeS.map(() => 0.002)).map((v) => v * 2000);
+  const stdMm = hasSigma
+    ? (series.fused_road_std as number[]).map((v) => v * 2000)
+    : timeS.map(() => 0);
   const roadUpper = roadMm.map((v, i) => v + stdMm[i]);
   const roadLower = roadMm.map((v, i) => v - stdMm[i]);
-  const roadData: uPlot.AlignedData = [timeS, roadMm, roadUpper, roadLower];
-  const roadSeries: uPlot.Series[] = [
-    { label: "t [s]" },
-    { label: "Road", stroke: "#22d3ee", width: 1.8 },
-    { label: "+2σ", stroke: "rgba(34,211,238,0.25)", width: 1 },
-    { label: "-2σ", stroke: "rgba(34,211,238,0.25)", width: 1 },
-  ];
+  const roadData: uPlot.AlignedData = hasSigma ? [timeS, roadMm, roadUpper, roadLower] : [timeS, roadMm];
+  const roadSeries: uPlot.Series[] = hasSigma
+    ? [
+        { label: "t [s]" },
+        { label: "Road", stroke: "#22d3ee", width: 1.8 },
+        { label: "+2σ", stroke: "rgba(34,211,238,0.25)", width: 1 },
+        { label: "-2σ", stroke: "rgba(34,211,238,0.25)", width: 1 },
+      ]
+    : [
+        { label: "t [s]" },
+        { label: "Road (Live Sim)", stroke: "#22d3ee", width: 1.8 },
+      ];
 
   return (
     <div className="flex flex-col gap-2">
@@ -253,14 +261,14 @@ export default function UPlotSyncedCharts({ series }: UPlotSyncedChartsProps) {
         anomalySpans={anomalySpans}
       />
       <UPlotCard
-        title="Road Estimate ± 2σ [mm]"
+        title={hasSigma ? "Road Estimate ± 2σ [mm]" : "Road Profile [mm] (Live Sim)"}
         timeS={timeS}
         data={roadData}
         seriesCfg={roadSeries}
         dropoutSpans={dropoutSpans}
         anomalySpans={anomalySpans}
-        bandUpperIdx={2}
-        bandLowerIdx={3}
+        bandUpperIdx={hasSigma ? 2 : undefined}
+        bandLowerIdx={hasSigma ? 3 : undefined}
       />
     </div>
   );
