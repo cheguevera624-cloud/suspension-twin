@@ -187,6 +187,22 @@ flowchart LR
 ### Ride Lab Screenshot (`docs/`)
 ![Ride Lab 3D Digital Twin](docs/ride_lab_dark.png)
 
+## Deployment
+
+### Backend (Render — Docker Web Service)
+1. Create a **New Web Service** on Render connected to this repository, with **Environment: Docker** (uses the root `Dockerfile` and `requirements-api.txt`, serving `demo_data/` at ~36.2 MB).
+2. Set environment variables:
+   - `DATA_DIR=demo_data`
+   - `CORS_ORIGINS=https://<your-vercel-app>.vercel.app,http://localhost:5173`
+3. Set the **Health Check Path** to `/health`.
+4. **Cold-start note**: On Render's free tier, services spin down after 15 minutes of inactivity; the first request after idle takes ~30–60 s while the container wakes and loads `inference_bundle.joblib`.
+
+### Frontend (Vercel — Vite SPA)
+1. Import the repository in Vercel and set **Root Directory** to `web` (`web/vercel.json` configures Vite build, `dist` output, and SPA rewrites).
+2. Set the build-time environment variable (also documented in `web/.env.example`):
+   - `VITE_API_URL=https://<your-render-backend>.onrender.com`
+3. Deploy — Vite embeds `VITE_API_URL` at build time.
+
 ## Coding Rules
 - Python 3.11+, type hints, docstrings on every function
 - All parameters come from YAML files in `configs/`, no hard-coded values

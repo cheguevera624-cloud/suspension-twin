@@ -1,8 +1,12 @@
-FROM python:3.11-slim
+FROM python:3.14-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    DATA_DIR=demo_data
 
 WORKDIR /app
 
-# libgomp1 is required by LightGBM on Linux
+# LightGBM requires OpenMP runtime on Debian slim
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
@@ -11,9 +15,8 @@ RUN pip install --no-cache-dir -r requirements-api.txt
 
 COPY configs/ configs/
 COPY src/ src/
-COPY data/ data/
+COPY demo_data/ demo_data/
 
-ENV PYTHONUNBUFFERED=1
 EXPOSE 8000
 
 CMD ["sh", "-c", "uvicorn src.api.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

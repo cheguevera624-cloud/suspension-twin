@@ -7,13 +7,22 @@ from src.api.main import app
 client = TestClient(app)
 
 
-def test_get_scenarios_and_cors() -> None:
-    """Verify GET /scenarios returns 256 scenarios, supports filters, and includes CORS headers."""
-    resp = client.get("/scenarios", headers={"Origin": "http://localhost:3000"})
+def test_health_endpoint() -> None:
+    """Verify GET /health returns status ok and scenario count."""
+    resp = client.get("/health")
     assert resp.status_code == 200
-    assert resp.headers.get("access-control-allow-origin") in ("*", "http://localhost:3000")
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["scenarios_count"] >= 10
+
+
+def test_get_scenarios_and_cors() -> None:
+    """Verify GET /scenarios returns available scenarios, supports filters, and includes CORS headers."""
+    resp = client.get("/scenarios", headers={"Origin": "http://localhost:5173"})
+    assert resp.status_code == 200
+    assert resp.headers.get("access-control-allow-origin") in ("*", "http://localhost:5173")
     data = resp.json()
-    assert len(data) >= 256
+    assert len(data) >= 10
 
     resp_c = client.get("/scenarios?road_class=C")
     assert resp_c.status_code == 200

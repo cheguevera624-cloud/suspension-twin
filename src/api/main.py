@@ -1,6 +1,7 @@
 """FastAPI service for Suspension Digital Twin playback, comfort prediction, and recommendation."""
 
 from functools import lru_cache
+import os
 from pathlib import Path
 from typing import Any, Literal
 
@@ -15,7 +16,22 @@ from pydantic import BaseModel, Field
 from src.comfort.iso2631 import comfort_class
 from src.models.ood import score_ood_gate
 from src.models.twin_baseline import simulate_twin_from_fused_road
-from src.models.uncertainty import predict_heteroscedastic_lgbm
+
+
+def _predict_heteroscedastic_lgbm(
+    mean_pipe: Any,
+    var_pipe: Any,
+    df: pd.DataFrame,
+    num_cols: list[str],
+    cat_cols: list[str],
+    min_sigma: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Predict residual mean and aleatoric std dev without importing torch/mlflow."""
+    features = num_cols + cat_cols
+    mu = mean_pipe.predict(df[features])
+    log_var = var_pipe.predict(df[features])
+    sigma = np.maximum(np.sqrt(np.exp(np.clip(log_var, -20.0, 10.0))), float(min_sigma))
+    return mu, sigma
 
 
 class PredictRequest(BaseModel):
@@ -40,13 +56,26 @@ def _load_artifacts(api_config_path: str = "configs/api.yaml") -> dict[str, Any]
     """Load all saved configs, tables, and serialized model bundle once."""
     with Path(api_config_path).open("r", encoding="utf-8") as f:
         api_cfg = yaml.safe_load(f)
-    paths = api_cfg["paths"]
+    paths = dict(api_cfg["paths"])
+
+    # Allow overriding the data directory via DATA_DIR env var
+    base_dir = os.environ.get("DATA_DIR") or str(paths.get("data_dir", "demo_data"))
+    default_base = str(paths.get("data_dir", "demo_data"))
+    if base_dir != default_base:
+        for k, v in list(paths.items()):
+            if isinstance(v, str) and v.startswith(f"{default_base}/"):
+                paths[k] = f"{base_dir}/{v[len(default_base) + 1:]}"
+
     with Path(paths["scenarios_config"]).open("r", encoding="utf-8") as f:
         scenarios_cfg = yaml.safe_load(f)
     with Path(paths["comfort_config"]).open("r", encoding="utf-8") as f:
         comfort_cfg = yaml.safe_load(f)
 
     comfort_df = pd.read_parquet(paths["comfort_table"])
+    available_ids = {p.stem for p in Path(paths["raw_dir"]).glob("*.parquet")}
+    if available_ids:
+        comfort_df = comfort_df[comfort_df["scenario_id"].isin(available_ids)].copy()
+
     oof_unc_df = pd.read_parquet(paths["oof_uncertainty"])
     sup_by_scen = (
         oof_unc_df.groupby("scenario_id")["supported"].all().rename("supported").reset_index()
@@ -63,6 +92,7 @@ def _load_artifacts(api_config_path: str = "configs/api.yaml") -> dict[str, Any]
 
     return {
         "api_cfg": api_cfg["api"],
+        "data_dir": base_dir,
         "paths": paths,
         "scenarios_cfg": scenarios_cfg,
         "comfort_cfg": comfort_cfg,
@@ -106,7 +136,7 @@ def _build_template_row(
 def _predict_row(row_df: pd.DataFrame, art: dict[str, Any]) -> dict[str, Any]:
     """Run saved heteroscedastic LightGBM, conformal interval, and OOD gate."""
     bundle = art["bundle"]
-    mu_res, sigma = predict_heteroscedastic_lgbm(
+    mu_res, sigma = _predict_heteroscedastic_lgbm(
         bundle["mean_pipe"],
         bundle["var_pipe"],
         row_df,
@@ -150,14 +180,28 @@ def _predict_row(row_df: pd.DataFrame, art: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_cors_raw = os.environ.get("CORS_ORIGINS", "http://localhost:5173")
+_cors_origins = [o.strip() for o in _cors_raw.split(",") if o.strip()]
+
 app = FastAPI(title="Suspension Digital Twin API", version="1.0.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.get("/health")
+def health_check() -> dict[str, Any]:
+    """Health check endpoint verifying saved artifacts and scenario count."""
+    art = _load_artifacts()
+    return {
+        "status": "ok",
+        "data_dir": art["data_dir"],
+        "scenarios_count": len(art["scenarios_df"]),
+    }
 
 
 @app.get("/scenarios")
